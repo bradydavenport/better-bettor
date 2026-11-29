@@ -1,20 +1,20 @@
 {
   "_meta": {
-    "fetched_at": "2026-11-26T09:12:13Z",
+    "fetched_at": "2026-11-29T08:11:40Z",
     "source": "nflverse depth_charts (QB) + ESPN injuries (OUT/DOUBTFUL/IR)",
     "sources": {
       "qb": {
         "name": "nflverse-data depth_charts release",
         "url": "https://github.com/nflverse/nflverse-data/releases/download/depth_charts/depth_charts_2026.csv.gz",
-        "snapshot_at": "2026-11-26T07:01:42Z",
-        "compared_against": "2026-11-19T16:30:49Z",
-        "fetched_at": "2026-11-26T09:12:13Z"
+        "snapshot_at": "2026-11-29T07:01:16Z",
+        "compared_against": "2026-11-22T15:12:52Z",
+        "fetched_at": "2026-11-29T08:11:40Z"
       },
       "injuries": {
         "name": "ESPN public injuries API",
         "url": "https://site.web.api.espn.com/apis/site/v2/sports/football/nfl/injuries",
-        "fetched_at": "2026-11-26T09:12:15Z",
-        "source_timestamp": "2026-11-26T09:12:12Z",
+        "fetched_at": "2026-11-29T08:11:43Z",
+        "source_timestamp": "2026-11-29T08:11:40Z",
         "note": "undocumented ESPN endpoint; no key required, no stability guarantee"
       }
     },
@@ -33,10 +33,23 @@
         "name": "Carson Beck",
         "changed_from_last_week": false,
         "previous_name": null,
-        "status": "Questionable",
-        "as_of": "2026-11-26T07:01:42Z"
+        "status": "Out",
+        "as_of": "2026-11-29T07:01:16Z"
       },
-      "out": [],
+      "out": [
+        {
+          "name": "Carson Beck",
+          "pos": "QB",
+          "reason": "Back (Spasms)",
+          "as_of": "2026-11-27T17:36Z"
+        },
+        {
+          "name": "Jon Gaines II",
+          "pos": "G",
+          "reason": "Ankle",
+          "as_of": "2026-11-28T01:57Z"
+        }
+      ],
       "doubtful": [],
       "ir": [
         {
@@ -46,10 +59,19 @@
           "reason": "Ankle (Sprain)",
           "eligible_week": 13,
           "expected_return": "2026-12-06",
-          "as_of": "2026-11-25T19:50Z"
+          "as_of": "2026-11-27T18:12Z"
+        },
+        {
+          "name": "Zachary Carter",
+          "pos": "DT",
+          "status": "Injured Reserve",
+          "reason": "Knee",
+          "eligible_week": 13,
+          "expected_return": "2026-12-06",
+          "as_of": "2026-11-28T02:25Z"
         }
       ],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "ATL": {
       "qb": {
@@ -57,25 +79,75 @@
         "changed_from_last_week": false,
         "previous_name": null,
         "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
-      "out": [],
+      "out": [
+        {
+          "name": "Billy Bowman Jr.",
+          "pos": "CB",
+          "reason": "Hamstring",
+          "as_of": "2026-11-27T23:45Z"
+        },
+        {
+          "name": "DeMarcco Hellams",
+          "pos": "S",
+          "reason": "Foot",
+          "as_of": "2026-11-28T02:02Z"
+        },
+        {
+          "name": "Jahan Dotson",
+          "pos": "WR",
+          "reason": "Hamstring",
+          "as_of": "2026-11-27T17:51Z"
+        },
+        {
+          "name": "Matthew Bergeron",
+          "pos": "G",
+          "reason": "Back",
+          "as_of": "2026-11-28T02:04Z"
+        },
+        {
+          "name": "Zachariah Branch",
+          "pos": "WR",
+          "reason": "Hamstring",
+          "as_of": "2026-11-27T19:39Z"
+        }
+      ],
       "doubtful": [],
       "ir": [],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "BAL": {
       "qb": {
         "name": "Jacoby Brissett",
         "changed_from_last_week": false,
         "previous_name": null,
-        "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "status": null,
+        "as_of": "2026-11-29T07:01:16Z"
       },
-      "out": [],
+      "out": [
+        {
+          "name": "Jaylinn Hawkins",
+          "pos": "S",
+          "reason": "Knee",
+          "as_of": "2026-11-27T23:54Z"
+        },
+        {
+          "name": "Nnamdi Madubuike",
+          "pos": "DT",
+          "reason": "Hamstring",
+          "as_of": "2026-11-28T00:01Z"
+        },
+        {
+          "name": "Olaivavega Ioane",
+          "pos": "G",
+          "reason": "Hand",
+          "as_of": "2026-11-28T02:06Z"
+        }
+      ],
       "doubtful": [],
       "ir": [],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "BUF": {
       "qb": {
@@ -83,12 +155,49 @@
         "changed_from_last_week": false,
         "previous_name": null,
         "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
-      "out": [],
+      "out": [
+        {
+          "name": "Christian Benford",
+          "pos": "CB",
+          "reason": "Groin",
+          "as_of": "2026-11-26T23:54Z"
+        },
+        {
+          "name": "Greg Gaines",
+          "pos": "DT",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-26T23:53Z"
+        },
+        {
+          "name": "Jalon Kilgore",
+          "pos": "S",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-26T23:53Z"
+        },
+        {
+          "name": "Jude Bowry",
+          "pos": "OT",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-26T23:53Z"
+        },
+        {
+          "name": "Mike Danna",
+          "pos": "DE",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-26T23:53Z"
+        },
+        {
+          "name": "Skyler Bell",
+          "pos": "WR",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-26T23:53Z"
+        }
+      ],
       "doubtful": [],
       "ir": [],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "CAR": {
       "qb": {
@@ -96,9 +205,22 @@
         "changed_from_last_week": false,
         "previous_name": null,
         "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
-      "out": [],
+      "out": [
+        {
+          "name": "Bobby Okereke",
+          "pos": "LB",
+          "reason": "Foot",
+          "as_of": "2026-11-29T00:27Z"
+        },
+        {
+          "name": "Patrick Jones II",
+          "pos": "LB",
+          "reason": "Ankle",
+          "as_of": "2026-11-29T01:34Z"
+        }
+      ],
       "doubtful": [],
       "ir": [
         {
@@ -126,7 +248,7 @@
           "reason": "Groin (Surgery)",
           "eligible_week": null,
           "expected_return": null,
-          "as_of": "2026-11-25T22:54Z"
+          "as_of": "2026-11-28T17:43Z"
         },
         {
           "name": "Thomas Incoom",
@@ -138,22 +260,46 @@
           "as_of": "2026-11-26T02:55Z"
         }
       ],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "CHI": {
       "qb": {
         "name": "Caleb Williams",
         "changed_from_last_week": false,
         "previous_name": null,
-        "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "status": "Questionable",
+        "as_of": "2026-11-29T07:01:16Z"
       },
       "out": [
+        {
+          "name": "Case Keenum",
+          "pos": "QB",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-26T16:53Z"
+        },
         {
           "name": "Elijah Hicks",
           "pos": "S",
           "reason": "Concussion (Concussion)",
-          "as_of": "2026-11-25T01:36Z"
+          "as_of": "2026-11-26T16:36Z"
+        },
+        {
+          "name": "Isaac Yiadom",
+          "pos": "CB",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-26T16:36Z"
+        },
+        {
+          "name": "Jayden Loving",
+          "pos": "DT",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-26T16:36Z"
+        },
+        {
+          "name": "Jordan McFadden",
+          "pos": "G",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-26T16:36Z"
         },
         {
           "name": "Kyler Gordon",
@@ -168,9 +314,16 @@
           "as_of": "2026-11-25T20:15Z"
         }
       ],
-      "doubtful": [],
+      "doubtful": [
+        {
+          "name": "Colston Loveland",
+          "pos": "TE",
+          "reason": "Knee",
+          "as_of": "2026-11-28T18:18Z"
+        }
+      ],
       "ir": [],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "CIN": {
       "qb": {
@@ -178,28 +331,26 @@
         "changed_from_last_week": false,
         "previous_name": null,
         "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
-      "out": [],
+      "out": [
+        {
+          "name": "Dalton Risner",
+          "pos": "G",
+          "reason": "Knee",
+          "as_of": "2026-11-28T02:04Z"
+        }
+      ],
       "doubtful": [],
       "ir": [
-        {
-          "name": "Andrei Iosivas",
-          "pos": "WR",
-          "status": "Injured Reserve",
-          "reason": "Thumb (Surgery)",
-          "eligible_week": null,
-          "expected_return": null,
-          "as_of": "2026-11-23T22:36Z"
-        },
         {
           "name": "Jalen Davis",
           "pos": "CB",
           "status": "Injured Reserve",
           "reason": "Hamstring",
-          "eligible_week": null,
-          "expected_return": null,
-          "as_of": "2026-11-24T00:04Z"
+          "eligible_week": 13,
+          "expected_return": "2026-12-06",
+          "as_of": "2026-11-29T01:54Z"
         },
         {
           "name": "Oren Burks",
@@ -211,30 +362,27 @@
           "as_of": "2026-11-21T19:53Z"
         }
       ],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "CLE": {
       "qb": {
         "name": "Deshaun Watson",
         "changed_from_last_week": false,
         "previous_name": null,
-        "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "status": null,
+        "as_of": "2026-11-29T07:01:16Z"
       },
-      "out": [],
-      "doubtful": [],
-      "ir": [
+      "out": [
         {
-          "name": "Raheim Sanders",
-          "pos": "RB",
-          "status": "Injured Reserve",
-          "reason": "Hip",
-          "eligible_week": null,
-          "expected_return": null,
-          "as_of": "2026-11-26T01:48Z"
+          "name": "Derek Barnett",
+          "pos": "DE",
+          "reason": "Hamstring",
+          "as_of": "2026-11-28T01:57Z"
         }
       ],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "doubtful": [],
+      "ir": [],
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "DAL": {
       "qb": {
@@ -242,14 +390,26 @@
         "changed_from_last_week": false,
         "previous_name": null,
         "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
       "out": [
+        {
+          "name": "Jaishawn Barham",
+          "pos": "LB",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-26T03:17Z"
+        },
         {
           "name": "Jake Ferguson",
           "pos": "TE",
           "reason": "Knee",
-          "as_of": "2026-11-25T19:14Z"
+          "as_of": "2026-11-26T20:13Z"
+        },
+        {
+          "name": "Jonathan Bullard",
+          "pos": "DT",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-26T20:13Z"
         },
         {
           "name": "Jonathan Mingo",
@@ -267,7 +427,7 @@
           "name": "Tyler Booker",
           "pos": "G",
           "reason": "Ankle (Sprain)",
-          "as_of": "2026-11-23T15:26Z"
+          "as_of": "2026-11-26T20:13Z"
         }
       ],
       "doubtful": [],
@@ -286,12 +446,12 @@
           "pos": "CB",
           "status": "Injured Reserve",
           "reason": "Hip",
-          "eligible_week": null,
-          "expected_return": null,
+          "eligible_week": 13,
+          "expected_return": "2026-12-07",
           "as_of": "2026-11-26T03:19Z"
         }
       ],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "DEN": {
       "qb": {
@@ -299,32 +459,56 @@
         "changed_from_last_week": false,
         "previous_name": null,
         "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
       "out": [
         {
-          "name": "Sai'vion Jones",
-          "pos": "DE",
-          "reason": "Hamstring",
-          "as_of": "2026-11-26T03:33Z"
+          "name": "Dallen Bentley",
+          "pos": "TE",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-27T18:39Z"
+        },
+        {
+          "name": "Gavin Ortega",
+          "pos": "OT",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-27T18:39Z"
+        },
+        {
+          "name": "Kage Casey",
+          "pos": "OT",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-27T18:39Z"
+        },
+        {
+          "name": "Lil'Jordan Humphrey",
+          "pos": "WR",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-27T18:39Z"
+        },
+        {
+          "name": "Sam Ehlinger",
+          "pos": "QB",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-27T18:59Z"
         },
         {
           "name": "Taylor Rapp",
           "pos": "S",
           "reason": "Quadriceps",
-          "as_of": "2026-11-26T03:27Z"
+          "as_of": "2026-11-27T18:39Z"
         }
       ],
       "doubtful": [],
       "ir": [
         {
-          "name": "J.K. Dobbins",
-          "pos": "RB",
-          "status": "Suspension",
-          "reason": "Suspension",
+          "name": "Caleb Lohner",
+          "pos": "TE",
+          "status": "Injured Reserve",
+          "reason": "Foot (Surgery)",
           "eligible_week": 13,
           "expected_return": "2026-12-06",
-          "as_of": "2026-11-25T22:13Z"
+          "as_of": "2026-11-26T23:03Z"
         },
         {
           "name": "Jonah Elliss",
@@ -336,16 +520,16 @@
           "as_of": "2026-11-25T00:37Z"
         },
         {
-          "name": "Tyler Badie",
-          "pos": "RB",
+          "name": "Sai'vion Jones",
+          "pos": "DE",
           "status": "Injured Reserve",
-          "reason": "Thumb (Fracture)",
-          "eligible_week": null,
-          "expected_return": null,
-          "as_of": "2026-11-24T23:07Z"
+          "reason": "Hamstring",
+          "eligible_week": 16,
+          "expected_return": "2026-12-25",
+          "as_of": "2026-11-27T02:24Z"
         }
       ],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "DET": {
       "qb": {
@@ -353,27 +537,42 @@
         "changed_from_last_week": false,
         "previous_name": null,
         "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
       "out": [
+        {
+          "name": "Chuck Clark",
+          "pos": "S",
+          "reason": "Hamstring",
+          "as_of": "2026-11-26T16:46Z"
+        },
+        {
+          "name": "DJ Wonnum",
+          "pos": "LB",
+          "reason": "Back",
+          "as_of": "2026-11-26T16:51Z"
+        },
         {
           "name": "Ennis Rakestraw Jr.",
           "pos": "CB",
           "reason": "Shoulder",
-          "as_of": "2026-11-26T03:20Z"
+          "as_of": "2026-11-26T16:33Z"
+        },
+        {
+          "name": "Keith Abney II",
+          "pos": "CB",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-26T16:33Z"
+        },
+        {
+          "name": "Tyrus Wheat",
+          "pos": "LB",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-26T16:33Z"
         }
       ],
       "doubtful": [],
       "ir": [
-        {
-          "name": "Cade Mays",
-          "pos": "C",
-          "status": "Injured Reserve",
-          "reason": "Ankle (Sprain)",
-          "eligible_week": 15,
-          "expected_return": "2026-12-20",
-          "as_of": "2026-11-22T00:57Z"
-        },
         {
           "name": "Skyler Gill-Howard",
           "pos": "DT",
@@ -384,7 +583,7 @@
           "as_of": "2026-11-26T03:23Z"
         }
       ],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "GB": {
       "qb": {
@@ -392,7 +591,7 @@
         "changed_from_last_week": false,
         "previous_name": null,
         "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
       "out": [
         {
@@ -442,34 +641,76 @@
         "changed_from_last_week": false,
         "previous_name": null,
         "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
-      "out": [],
-      "doubtful": [
+      "out": [
         {
-          "name": "Logan Hall",
+          "name": "Brevin Jordan",
+          "pos": "TE",
+          "reason": "Finger",
+          "as_of": "2026-11-28T00:42Z"
+        },
+        {
+          "name": "Danielle Hunter",
           "pos": "DE",
+          "reason": "Hamstring (Strain)",
+          "as_of": "2026-11-28T00:47Z"
+        },
+        {
+          "name": "Kayshon Boutte",
+          "pos": "WR",
           "reason": "Hip",
-          "as_of": "2026-11-25T23:08Z"
+          "as_of": "2026-11-27T21:37Z"
+        },
+        {
+          "name": "Keylan Rutledge",
+          "pos": "G",
+          "reason": "Neck (Stinger)",
+          "as_of": "2026-11-28T02:16Z"
         }
       ],
+      "doubtful": [],
       "ir": [],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "IND": {
       "qb": {
         "name": "Anthony Richardson Sr.",
-        "changed_from_last_week": true,
-        "previous_name": "Daniel Jones",
+        "changed_from_last_week": false,
+        "previous_name": null,
         "status": null,
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
       "out": [
+        {
+          "name": "Charvarius Ward",
+          "pos": "CB",
+          "reason": "Knee",
+          "as_of": "2026-11-27T23:34Z"
+        },
+        {
+          "name": "Jalen Travis",
+          "pos": "OT",
+          "reason": "Knee",
+          "as_of": "2026-11-28T02:00Z"
+        },
+        {
+          "name": "Jerry Tillery",
+          "pos": "DT",
+          "reason": "Calf",
+          "as_of": "2026-11-28T02:02Z"
+        },
         {
           "name": "Seth McGowan",
           "pos": "RB",
           "reason": "Hamstring",
-          "as_of": "2026-11-23T20:02Z"
+          "as_of": "2026-11-27T18:33Z"
+        },
+        {
+          "name": "Will Mallory",
+          "pos": "TE",
+          "reason": "Hamstring",
+          "as_of": "2026-11-27T23:36Z"
         }
       ],
       "doubtful": [],
@@ -491,30 +732,43 @@
           "eligible_week": null,
           "expected_return": "2027-02-15",
           "as_of": "2026-11-26T02:48Z"
-        },
-        {
-          "name": "Cam Taylor-Britt",
-          "pos": "CB",
-          "status": "Injured Reserve",
-          "reason": "Groin",
-          "eligible_week": null,
-          "expected_return": null,
-          "as_of": "2026-11-26T01:04Z"
         }
       ],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "JAX": {
       "qb": {
         "name": "Trevor Lawrence",
         "changed_from_last_week": false,
         "previous_name": null,
-        "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "status": null,
+        "as_of": "2026-11-29T07:01:16Z"
       },
-      "out": [],
+      "out": [
+        {
+          "name": "Bhayshul Tuten",
+          "pos": "RB",
+          "reason": "Ankle",
+          "as_of": "2026-11-27T17:16Z"
+        },
+        {
+          "name": "Parker Washington",
+          "pos": "WR",
+          "reason": "Shoulder",
+          "as_of": "2026-11-27T15:44Z"
+        }
+      ],
       "doubtful": [],
       "ir": [
+        {
+          "name": "B.J. Green II",
+          "pos": "DE",
+          "status": "Injured Reserve",
+          "reason": "Forearm",
+          "eligible_week": null,
+          "expected_return": null,
+          "as_of": "2026-11-28T02:18Z"
+        },
         {
           "name": "Patrick Mekari",
           "pos": "G",
@@ -522,10 +776,10 @@
           "reason": "Back (Surgery)",
           "eligible_week": null,
           "expected_return": null,
-          "as_of": "2026-11-26T02:46Z"
+          "as_of": "2026-11-28T02:18Z"
         }
       ],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "KC": {
       "qb": {
@@ -533,9 +787,21 @@
         "changed_from_last_week": false,
         "previous_name": null,
         "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
       "out": [
+        {
+          "name": "Diego Pounds",
+          "pos": "OT",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-27T00:01Z"
+        },
+        {
+          "name": "Garrett Nussmeier",
+          "pos": "QB",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-27T00:05Z"
+        },
         {
           "name": "Jaylon Moore",
           "pos": "OT",
@@ -546,7 +812,19 @@
           "name": "Kenneth Walker III",
           "pos": "RB",
           "reason": "Groin (Soreness)",
-          "as_of": "2026-11-25T16:48Z"
+          "as_of": "2026-11-27T00:01Z"
+        },
+        {
+          "name": "Marcus Harris",
+          "pos": "DT",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-27T00:01Z"
+        },
+        {
+          "name": "Melvin Smith Jr.",
+          "pos": "CB",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-27T00:01Z"
         },
         {
           "name": "Omarr Norman-Lott",
@@ -565,31 +843,64 @@
           "eligible_week": 16,
           "expected_return": "2026-12-27",
           "as_of": "2026-11-24T21:28Z"
-        },
-        {
-          "name": "Jared Wiley",
-          "pos": "TE",
-          "status": "Injured Reserve",
-          "reason": "Ankle (Fracture)",
-          "eligible_week": 15,
-          "expected_return": "2026-12-21",
-          "as_of": "2026-11-19T01:06Z"
         }
       ],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "LAC": {
       "qb": {
         "name": "Justin Herbert",
         "changed_from_last_week": false,
         "previous_name": null,
-        "status": "Questionable",
-        "as_of": "2026-11-26T07:01:42Z"
+        "status": "Out",
+        "as_of": "2026-11-29T07:01:16Z"
       },
-      "out": [],
-      "doubtful": [],
-      "ir": [],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "out": [
+        {
+          "name": "Daiyan Henley",
+          "pos": "LB",
+          "reason": "Knee (Soreness)",
+          "as_of": "2026-11-28T01:08Z"
+        },
+        {
+          "name": "Justin Herbert",
+          "pos": "QB",
+          "reason": "Concussion (Concussion)",
+          "as_of": "2026-11-27T22:24Z"
+        },
+        {
+          "name": "Keaton Mitchell",
+          "pos": "RB",
+          "reason": "Knee",
+          "as_of": "2026-11-27T22:20Z"
+        }
+      ],
+      "doubtful": [
+        {
+          "name": "Akheem Mesidor",
+          "pos": "LB",
+          "reason": "Ankle",
+          "as_of": "2026-11-28T01:13Z"
+        },
+        {
+          "name": "Brenen Thompson",
+          "pos": "WR",
+          "reason": "Hamstring",
+          "as_of": "2026-11-28T01:24Z"
+        }
+      ],
+      "ir": [
+        {
+          "name": "Deane Leonard",
+          "pos": "CB",
+          "status": "Injured Reserve",
+          "reason": "Groin",
+          "eligible_week": 16,
+          "expected_return": "2026-12-27",
+          "as_of": "2026-11-26T19:00Z"
+        }
+      ],
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "LAR": {
       "qb": {
@@ -597,7 +908,7 @@
         "changed_from_last_week": false,
         "previous_name": null,
         "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
       "out": [
         {
@@ -619,16 +930,10 @@
           "as_of": "2026-11-26T00:01Z"
         },
         {
-          "name": "Larrell Murchison",
-          "pos": "DE",
-          "reason": "Coach's Decision",
-          "as_of": "2026-11-26T00:01Z"
-        },
-        {
           "name": "Steve Avila",
           "pos": "G",
           "reason": "Hamstring",
-          "as_of": "2026-11-26T00:01Z"
+          "as_of": "2026-11-29T01:29Z"
         },
         {
           "name": "Ty Simpson",
@@ -640,34 +945,34 @@
       "doubtful": [],
       "ir": [
         {
+          "name": "Bill Murray",
+          "pos": "G",
+          "status": "Injured Reserve",
+          "reason": "Achilles",
+          "eligible_week": null,
+          "expected_return": "2027-02-15",
+          "as_of": "2026-11-29T01:39Z"
+        },
+        {
           "name": "Davante Adams",
           "pos": "WR",
           "status": "Injured Reserve",
           "reason": "Hamstring (Surgery)",
           "eligible_week": 14,
           "expected_return": "2026-12-13",
-          "as_of": "2026-11-22T14:32Z"
+          "as_of": "2026-11-28T16:40Z"
         },
         {
-          "name": "Puka Nacua",
-          "pos": "WR",
-          "status": "Injured Reserve",
-          "reason": "Knee - MCL (Surgery)",
-          "eligible_week": null,
-          "expected_return": "2027-02-15",
-          "as_of": "2026-11-22T01:25Z"
-        },
-        {
-          "name": "Terrance Ferguson",
+          "name": "Davis Allen",
           "pos": "TE",
           "status": "Injured Reserve",
-          "reason": "Ankle (Surgery)",
-          "eligible_week": null,
-          "expected_return": "2027-02-15",
-          "as_of": "2026-11-23T19:35Z"
+          "reason": "Ankle (Sprain)",
+          "eligible_week": 17,
+          "expected_return": "2027-01-03",
+          "as_of": "2026-11-28T20:47Z"
         }
       ],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "LV": {
       "qb": {
@@ -675,22 +980,50 @@
         "changed_from_last_week": false,
         "previous_name": null,
         "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
-      "out": [],
+      "out": [
+        {
+          "name": "Adam Butler",
+          "pos": "DT",
+          "reason": "Concussion (Concussion)",
+          "as_of": "2026-11-28T01:40Z"
+        },
+        {
+          "name": "Darrell Luter Jr.",
+          "pos": "CB",
+          "reason": "Knee",
+          "as_of": "2026-11-29T01:57Z"
+        },
+        {
+          "name": "Tonka Hemingway",
+          "pos": "DT",
+          "reason": "Upper Body (Stinger)",
+          "as_of": "2026-11-28T01:03Z"
+        }
+      ],
       "doubtful": [],
       "ir": [
         {
-          "name": "Patrick Johnson",
-          "pos": "DE",
+          "name": "Jackson Powers-Johnson",
+          "pos": "G",
           "status": "Injured Reserve",
-          "reason": "Neck (Stinger)",
-          "eligible_week": null,
-          "expected_return": null,
-          "as_of": "2026-11-26T03:07Z"
+          "reason": "Achilles",
+          "eligible_week": 17,
+          "expected_return": "2027-01-03",
+          "as_of": "2026-11-29T01:48Z"
+        },
+        {
+          "name": "Tim Keenan III",
+          "pos": "DT",
+          "status": "Injured Reserve",
+          "reason": "Knee",
+          "eligible_week": 17,
+          "expected_return": "2027-01-03",
+          "as_of": "2026-11-29T01:46Z"
         }
       ],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "MIA": {
       "qb": {
@@ -698,9 +1031,28 @@
         "changed_from_last_week": false,
         "previous_name": null,
         "status": null,
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
-      "out": [],
+      "out": [
+        {
+          "name": "Bradley Pinion",
+          "pos": "P",
+          "reason": "Groin",
+          "as_of": "2026-11-28T02:23Z"
+        },
+        {
+          "name": "Jared Wayne",
+          "pos": "WR",
+          "reason": "Quadriceps",
+          "as_of": "2026-11-28T00:50Z"
+        },
+        {
+          "name": "JuJu Brents",
+          "pos": "CB",
+          "reason": "Neck",
+          "as_of": "2026-11-27T23:09Z"
+        }
+      ],
       "doubtful": [],
       "ir": [
         {
@@ -711,18 +1063,9 @@
           "eligible_week": 14,
           "expected_return": "2026-12-13",
           "as_of": "2026-11-23T17:19Z"
-        },
-        {
-          "name": "Ronnie Harrison Jr.",
-          "pos": "LB",
-          "status": "Injured Reserve",
-          "reason": "Hamstring",
-          "eligible_week": null,
-          "expected_return": null,
-          "as_of": "2026-11-23T20:47Z"
         }
       ],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "MIN": {
       "qb": {
@@ -730,29 +1073,47 @@
         "changed_from_last_week": false,
         "previous_name": null,
         "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
-      "out": [],
-      "doubtful": [
+      "out": [
+        {
+          "name": "Christian Darrisaw",
+          "pos": "OT",
+          "reason": "Shoulder",
+          "as_of": "2026-11-28T02:06Z"
+        },
+        {
+          "name": "Isaiah Rodgers",
+          "pos": "CB",
+          "reason": "Thigh",
+          "as_of": "2026-11-28T00:07Z"
+        },
         {
           "name": "Jordan Addison",
           "pos": "WR",
           "reason": "Thumb (Surgery)",
-          "as_of": "2026-11-25T19:37Z"
+          "as_of": "2026-11-27T20:02Z"
         }
       ],
+      "doubtful": [],
       "ir": [],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "NE": {
       "qb": {
         "name": "Tommy DeVito",
-        "changed_from_last_week": true,
-        "previous_name": "Drake Maye",
+        "changed_from_last_week": false,
+        "previous_name": null,
         "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
       "out": [
+        {
+          "name": "Carlton Davis III",
+          "pos": "CB",
+          "reason": "Knee",
+          "as_of": "2026-11-27T23:29Z"
+        },
         {
           "name": "Drake Maye",
           "pos": "QB",
@@ -760,23 +1121,16 @@
           "as_of": "2026-11-23T20:26Z"
         }
       ],
-      "doubtful": [
+      "doubtful": [],
+      "ir": [
         {
           "name": "A.J. Brown",
           "pos": "WR",
-          "reason": "Hamstring",
-          "as_of": "2026-11-25T19:47Z"
-        }
-      ],
-      "ir": [
-        {
-          "name": "Alijah Vera-Tucker",
-          "pos": "G",
           "status": "Injured Reserve",
           "reason": "Hamstring",
-          "eligible_week": null,
-          "expected_return": null,
-          "as_of": "2026-11-24T01:00Z"
+          "eligible_week": 16,
+          "expected_return": "2026-12-27",
+          "as_of": "2026-11-28T21:12Z"
         },
         {
           "name": "Romeo Doubs",
@@ -785,10 +1139,10 @@
           "reason": "Shoulder",
           "eligible_week": null,
           "expected_return": null,
-          "as_of": "2026-11-25T23:47Z"
+          "as_of": "2026-11-27T19:43Z"
         }
       ],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "NO": {
       "qb": {
@@ -796,12 +1150,19 @@
         "changed_from_last_week": false,
         "previous_name": null,
         "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
-      "out": [],
+      "out": [
+        {
+          "name": "Juwan Johnson",
+          "pos": "TE",
+          "reason": "Hamstring",
+          "as_of": "2026-11-27T19:55Z"
+        }
+      ],
       "doubtful": [],
       "ir": [],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "NYG": {
       "qb": {
@@ -809,9 +1170,22 @@
         "changed_from_last_week": false,
         "previous_name": null,
         "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
-      "out": [],
+      "out": [
+        {
+          "name": "Elijah Campbell",
+          "pos": "S",
+          "reason": "Hamstring",
+          "as_of": "2026-11-29T01:38Z"
+        },
+        {
+          "name": "Shelby Harris",
+          "pos": "DT",
+          "reason": "Illness",
+          "as_of": "2026-11-28T00:57Z"
+        }
+      ],
       "doubtful": [],
       "ir": [
         {
@@ -824,7 +1198,7 @@
           "as_of": "2026-11-25T00:42Z"
         }
       ],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "NYJ": {
       "qb": {
@@ -832,9 +1206,16 @@
         "changed_from_last_week": false,
         "previous_name": null,
         "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
-      "out": [],
+      "out": [
+        {
+          "name": "Omar Cooper Jr.",
+          "pos": "WR",
+          "reason": "Ankle",
+          "as_of": "2026-11-27T15:56Z"
+        }
+      ],
       "doubtful": [],
       "ir": [
         {
@@ -842,21 +1223,12 @@
           "pos": "DT",
           "status": "Injured Reserve",
           "reason": "Abdomen (Surgery)",
-          "eligible_week": null,
-          "expected_return": null,
-          "as_of": "2026-11-26T01:10Z"
-        },
-        {
-          "name": "T'Vondre Sweat",
-          "pos": "DT",
-          "status": "Injured Reserve",
-          "reason": "Knee",
-          "eligible_week": null,
-          "expected_return": null,
-          "as_of": "2026-11-25T22:18Z"
+          "eligible_week": 14,
+          "expected_return": "2026-12-13",
+          "as_of": "2026-11-29T00:43Z"
         }
       ],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "PHI": {
       "qb": {
@@ -864,14 +1236,38 @@
         "changed_from_last_week": false,
         "previous_name": null,
         "status": null,
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
       "out": [
+        {
+          "name": "AJ Epenesa",
+          "pos": "DE",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-26T20:14Z"
+        },
+        {
+          "name": "Ajani Cornelius",
+          "pos": "OT",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-26T20:14Z"
+        },
         {
           "name": "Arnold Ebiketie",
           "pos": "LB",
           "reason": "Oblique",
           "as_of": "2026-11-25T22:25Z"
+        },
+        {
+          "name": "Cole Payton",
+          "pos": "QB",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-26T20:20Z"
+        },
+        {
+          "name": "Grant Calcaterra",
+          "pos": "TE",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-26T20:14Z"
         },
         {
           "name": "Jonathan Jones",
@@ -881,27 +1277,8 @@
         }
       ],
       "doubtful": [],
-      "ir": [
-        {
-          "name": "Dontayvion Wicks",
-          "pos": "WR",
-          "status": "Injured Reserve",
-          "reason": "Ankle",
-          "eligible_week": 15,
-          "expected_return": "2026-12-19",
-          "as_of": "2026-11-21T21:09Z"
-        },
-        {
-          "name": "Zack Baun",
-          "pos": "LB",
-          "status": "Injured Reserve",
-          "reason": "Back",
-          "eligible_week": 15,
-          "expected_return": "2026-12-19",
-          "as_of": "2026-11-22T00:14Z"
-        }
-      ],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "ir": [],
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "PIT": {
       "qb": {
@@ -909,38 +1286,74 @@
         "changed_from_last_week": true,
         "previous_name": "Aaron Rodgers",
         "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
-      "out": [],
-      "doubtful": [
+      "out": [
         {
           "name": "Alex Highsmith",
           "pos": "LB",
           "reason": "Ankle",
-          "as_of": "2026-11-23T20:06Z"
+          "as_of": "2026-11-26T22:46Z"
+        },
+        {
+          "name": "Cole Holcomb",
+          "pos": "LB",
+          "reason": "Heel",
+          "as_of": "2026-11-27T19:24Z"
+        },
+        {
+          "name": "Drew Allar",
+          "pos": "QB",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-27T19:05Z"
+        },
+        {
+          "name": "Eli Heidenreich",
+          "pos": "RB",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-27T18:42Z"
+        },
+        {
+          "name": "Gabriel Rubio",
+          "pos": "DE",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-27T18:42Z"
+        },
+        {
+          "name": "Kaden Wetjen",
+          "pos": "WR",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-27T19:21Z"
+        },
+        {
+          "name": "Sean Murphy-Bunting",
+          "pos": "CB",
+          "reason": "Coach's Decision",
+          "as_of": "2026-11-27T18:42Z"
         }
       ],
+      "doubtful": [],
       "ir": [
+        {
+          "name": "Ben Skowronek",
+          "pos": "WR",
+          "status": "Injured Reserve",
+          "reason": "Calf",
+          "eligible_week": 16,
+          "expected_return": "2026-12-27",
+          "as_of": "2026-11-26T22:43Z"
+        },
         {
           "name": "Gennings Dunker",
           "pos": "G",
           "status": "Injured Reserve",
           "reason": "Knee",
-          "eligible_week": null,
-          "expected_return": null,
-          "as_of": "2026-11-25T02:00Z"
-        },
-        {
-          "name": "Michael Pittman Jr.",
-          "pos": "WR",
-          "status": "Injured Reserve",
-          "reason": "Foot (Plantar Fasciitis)",
-          "eligible_week": null,
-          "expected_return": null,
-          "as_of": "2026-11-25T20:59Z"
+          "eligible_week": 13,
+          "expected_return": "2026-12-06",
+          "as_of": "2026-11-27T01:50Z"
         }
       ],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "SEA": {
       "qb": {
@@ -948,7 +1361,7 @@
         "changed_from_last_week": false,
         "previous_name": null,
         "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
       "out": [
         {
@@ -956,6 +1369,12 @@
           "pos": "OT",
           "reason": "Ankle (Sprain)",
           "as_of": "2026-11-26T00:44Z"
+        },
+        {
+          "name": "Jarran Reed",
+          "pos": "DT",
+          "reason": "Toe",
+          "as_of": "2026-11-28T01:49Z"
         },
         {
           "name": "Quenton Nelson",
@@ -976,28 +1395,32 @@
           "as_of": "2026-11-23T23:11Z"
         }
       ],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "SF": {
       "qb": {
         "name": "Brock Purdy",
         "changed_from_last_week": false,
         "previous_name": null,
-        "status": "Questionable",
-        "as_of": "2026-11-26T07:01:42Z"
+        "status": "Out",
+        "as_of": "2026-11-29T07:01:16Z"
       },
-      "out": [],
+      "out": [
+        {
+          "name": "Brock Purdy",
+          "pos": "QB",
+          "reason": "Ankle",
+          "as_of": "2026-11-27T22:25Z"
+        },
+        {
+          "name": "Jordan Watkins",
+          "pos": "WR",
+          "reason": "Groin",
+          "as_of": "2026-11-27T23:00Z"
+        }
+      ],
       "doubtful": [],
       "ir": [
-        {
-          "name": "Austen Pleasants",
-          "pos": "OT",
-          "status": "Injured Reserve",
-          "reason": "Knee",
-          "eligible_week": null,
-          "expected_return": null,
-          "as_of": "2026-11-26T03:11Z"
-        },
         {
           "name": "Colton McKivitz",
           "pos": "OT",
@@ -1026,19 +1449,35 @@
           "as_of": "2026-11-25T23:01Z"
         }
       ],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "TB": {
       "qb": {
         "name": "Baker Mayfield",
         "changed_from_last_week": false,
         "previous_name": null,
-        "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "status": null,
+        "as_of": "2026-11-29T07:01:16Z"
       },
-      "out": [],
+      "out": [
+        {
+          "name": "Antoine Winfield Jr.",
+          "pos": "S",
+          "reason": "Ankle",
+          "as_of": "2026-11-28T23:45Z"
+        }
+      ],
       "doubtful": [],
       "ir": [
+        {
+          "name": "Benjamin Morrison",
+          "pos": "CB",
+          "status": "Injured Reserve",
+          "reason": "Hamstring",
+          "eligible_week": 16,
+          "expected_return": "2026-12-27",
+          "as_of": "2026-11-29T00:07Z"
+        },
         {
           "name": "Christian Rozeboom",
           "pos": "LB",
@@ -1055,23 +1494,55 @@
           "reason": "Knee - PCL (Sprain)",
           "eligible_week": null,
           "expected_return": null,
-          "as_of": "2026-11-25T15:55Z"
+          "as_of": "2026-11-28T18:09Z"
+        },
+        {
+          "name": "Josh Hayes",
+          "pos": "CB",
+          "status": "Injured Reserve",
+          "reason": "Knee (Surgery)",
+          "eligible_week": 13,
+          "expected_return": "2026-12-06",
+          "as_of": "2026-11-29T01:35Z"
         }
       ],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "TEN": {
       "qb": {
         "name": "Cam Ward",
         "changed_from_last_week": false,
         "previous_name": null,
-        "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "status": null,
+        "as_of": "2026-11-29T07:01:16Z"
       },
-      "out": [],
+      "out": [
+        {
+          "name": "Cor'Dale Flott",
+          "pos": "CB",
+          "reason": "Neck",
+          "as_of": "2026-11-27T23:12Z"
+        },
+        {
+          "name": "Terrell Burgess",
+          "pos": "S",
+          "reason": "Knee",
+          "as_of": "2026-11-28T01:54Z"
+        }
+      ],
       "doubtful": [],
-      "ir": [],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "ir": [
+        {
+          "name": "Fernando Carmona",
+          "pos": "G",
+          "status": "Injured Reserve",
+          "reason": "Ankle (Sprain)",
+          "eligible_week": 13,
+          "expected_return": "2026-12-06",
+          "as_of": "2026-11-29T01:56Z"
+        }
+      ],
+      "updated_at": "2026-11-29T08:11:40Z"
     },
     "WAS": {
       "qb": {
@@ -1079,9 +1550,16 @@
         "changed_from_last_week": false,
         "previous_name": null,
         "status": "Active",
-        "as_of": "2026-11-26T07:01:42Z"
+        "as_of": "2026-11-29T07:01:16Z"
       },
-      "out": [],
+      "out": [
+        {
+          "name": "Amik Robertson",
+          "pos": "CB",
+          "reason": "Ankle",
+          "as_of": "2026-11-27T23:50Z"
+        }
+      ],
       "doubtful": [],
       "ir": [
         {
@@ -1094,7 +1572,7 @@
           "as_of": "2026-11-21T00:56Z"
         }
       ],
-      "updated_at": "2026-11-26T09:12:13Z"
+      "updated_at": "2026-11-29T08:11:40Z"
     }
   }
 }
