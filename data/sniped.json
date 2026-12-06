@@ -1,48 +1,13 @@
 {
   "_meta": {
-    "updated_at": "2026-12-06T17:17:14Z",
-    "count": 36,
+    "updated_at": "2026-12-06T20:21:20Z",
+    "count": 31,
     "pruned_older_than_days": 14,
     "notes": "game_ids whose closing line has already been captured, so the */15 gate does not pull for them again. Keyed by The Odds API event id. Entries are dropped 14 days after kickoff. Written only after a pull succeeds \u2014 never before, so a failed pull retries.",
     "opener_note": "per-ISO-week record of the next-week line opener, keyed on the SUNDAY's ISO week (Sunday is the last day of an ISO week, so the Monday it fires on is a different week). fire_at is the last Sunday kickoff in America/New_York plus 4h, saved BEFORE those games disappear: /events drops a game once it finishes, so a gate that recomputed at fire time would never fire. triggered_at present = that week is done.",
     "missed_note": "games whose close was NEVER captured and whose miss has already been reported as a GitHub issue comment. Tracked so the 6h lookback reports each game once instead of once every 15 minutes. These are losses, not recoveries."
   },
   "sniped": {
-    "403a88701352da05b0710a9e883b803e": {
-      "commence_time": "2026-11-22T18:00:00Z",
-      "matchup": "Arizona Cardinals @ Kansas City Chiefs",
-      "sniped_at": "2026-11-22T17:16:28Z"
-    },
-    "4527f57f5bc32742d8194af1ccf7da7e": {
-      "commence_time": "2026-11-22T18:00:00Z",
-      "matchup": "Baltimore Ravens @ Carolina Panthers",
-      "sniped_at": "2026-11-22T17:16:28Z"
-    },
-    "4c5b1c0843a260278e95eb93e7787576": {
-      "commence_time": "2026-11-22T18:00:00Z",
-      "matchup": "Miami Dolphins @ Buffalo Bills",
-      "sniped_at": "2026-11-22T17:16:28Z"
-    },
-    "3ea90704fb576633bd1e2fa5aafd9ea3": {
-      "commence_time": "2026-11-22T18:00:00Z",
-      "matchup": "New Orleans Saints @ Chicago Bears",
-      "sniped_at": "2026-11-22T17:16:28Z"
-    },
-    "5e63079b678f8c13419adc169fff02d3": {
-      "commence_time": "2026-11-22T18:00:00Z",
-      "matchup": "Tennessee Titans @ Dallas Cowboys",
-      "sniped_at": "2026-11-22T17:16:28Z"
-    },
-    "41e2dd69bddd65d7e823d9ed61cc2afc": {
-      "commence_time": "2026-11-22T18:00:00Z",
-      "matchup": "Tampa Bay Buccaneers @ Detroit Lions",
-      "sniped_at": "2026-11-22T17:16:28Z"
-    },
-    "cbe45bafcc2615fc1d96cbc12840377a": {
-      "commence_time": "2026-11-22T18:00:00Z",
-      "matchup": "Pittsburgh Steelers @ Philadelphia Eagles",
-      "sniped_at": "2026-11-22T17:16:28Z"
-    },
     "4b20b742b6168aaca4f25d87f11b1526": {
       "commence_time": "2026-11-22T21:05:00Z",
       "matchup": "New York Jets @ Los Angeles Chargers",
@@ -187,6 +152,16 @@
       "commence_time": "2026-12-06T18:00:00Z",
       "matchup": "Washington Commanders @ Tennessee Titans",
       "sniped_at": "2026-12-06T17:17:03Z"
+    },
+    "f4897f48a5351881280f7598bd826408": {
+      "commence_time": "2026-12-06T21:05:00Z",
+      "matchup": "Philadelphia Eagles @ Arizona Cardinals",
+      "sniped_at": "2026-12-06T20:21:20Z"
+    },
+    "9a55467e1cd6310ae2af20d8154612e1": {
+      "commence_time": "2026-12-06T21:05:00Z",
+      "matchup": "Miami Dolphins @ Denver Broncos",
+      "sniped_at": "2026-12-06T20:21:20Z"
     }
   },
   "missed": {},
