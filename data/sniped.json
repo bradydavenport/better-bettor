@@ -1,7 +1,7 @@
 {
   "_meta": {
-    "updated_at": "2026-12-07T05:31:56Z",
-    "count": 30,
+    "updated_at": "2026-12-08T00:31:12Z",
+    "count": 31,
     "pruned_older_than_days": 14,
     "notes": "game_ids whose closing line has already been captured, so the */15 gate does not pull for them again. Keyed by The Odds API event id. Entries are dropped 14 days after kickoff. Written only after a pull succeeds \u2014 never before, so a failed pull retries.",
     "opener_note": "per-ISO-week record of the next-week line opener, keyed on the SUNDAY's ISO week (Sunday is the last day of an ISO week, so the Monday it fires on is a different week). fire_at is the last Sunday kickoff in America/New_York plus 4h, saved BEFORE those games disappear: /events drops a game once it finishes, so a gate that recomputed at fire time would never fire. triggered_at present = that week is done.",
@@ -157,6 +157,11 @@
       "commence_time": "2026-12-07T01:20:00Z",
       "matchup": "Houston Texans @ Pittsburgh Steelers",
       "sniped_at": "2026-12-07T00:35:59Z"
+    },
+    "0db4646c964ecdff19957373fe707546": {
+      "commence_time": "2026-12-08T01:15:00Z",
+      "matchup": "Dallas Cowboys @ Seattle Seahawks",
+      "sniped_at": "2026-12-08T00:31:12Z"
     }
   },
   "missed": {},
