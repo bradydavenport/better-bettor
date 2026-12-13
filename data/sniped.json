@@ -1,18 +1,13 @@
 {
   "_meta": {
-    "updated_at": "2026-12-11T04:50:47Z",
-    "count": 36,
+    "updated_at": "2026-12-13T17:16:37Z",
+    "count": 35,
     "pruned_older_than_days": 14,
     "notes": "game_ids whose closing line has already been captured, so the */15 gate does not pull for them again. Keyed by The Odds API event id. Entries are dropped 14 days after kickoff. Written only after a pull succeeds \u2014 never before, so a failed pull retries.",
     "opener_note": "per-ISO-week record of the next-week line opener, keyed on the SUNDAY's ISO week (Sunday is the last day of an ISO week, so the Monday it fires on is a different week). fire_at is the last Sunday kickoff in America/New_York plus 4h, saved BEFORE those games disappear: /events drops a game once it finishes, so a gate that recomputed at fire time would never fire. triggered_at present = that week is done.",
     "missed_note": "games whose close was NEVER captured and whose miss has already been reported as a GitHub issue comment. Tracked so the 6h lookback reports each game once instead of once every 15 minutes. These are losses, not recoveries."
   },
   "sniped": {
-    "44a3bcf5bd002583ddef2207a92dd977": {
-      "commence_time": "2026-11-27T20:00:00Z",
-      "matchup": "Denver Broncos @ Pittsburgh Steelers",
-      "sniped_at": "2026-11-27T19:15:34Z"
-    },
     "6a05021bdb6bab24b9bb381ffff10f0c": {
       "commence_time": "2026-11-29T18:00:00Z",
       "matchup": "Atlanta Falcons @ Minnesota Vikings",
@@ -187,6 +182,23 @@
       "commence_time": "2026-12-13T18:00:00Z",
       "matchup": "Indianapolis Colts @ Philadelphia Eagles",
       "sniped_at": "2026-12-13T17:16:28Z"
+    }
+  },
+  "missed": {},
+  "opener": {
+    "2026-W50": {
+      "sunday": "2026-12-13",
+      "last_sunday_kickoff": "2026-12-14T01:20:00Z",
+      "fire_at": "2026-12-14T05:20:00Z",
+      "games": 13,
+      "computed_at": "2026-12-13T17:16:37Z"
+    },
+    "2026-W51": {
+      "sunday": "2026-12-20",
+      "last_sunday_kickoff": "2026-12-21T01:20:00Z",
+      "fire_at": "2026-12-21T05:20:00Z",
+      "games": 12,
+      "computed_at": "2026-12-13T17:16:37Z"
     }
   }
 }
