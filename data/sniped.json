@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "updated_at": "2026-12-22T01:31:08Z",
+    "updated_at": "2026-12-22T05:01:20Z",
     "count": 31,
     "pruned_older_than_days": 14,
     "notes": "game_ids whose closing line has already been captured, so the */15 gate does not pull for them again. Keyed by The Odds API event id. Entries are dropped 14 days after kickoff. Written only after a pull succeeds \u2014 never before, so a failed pull retries.",
@@ -178,8 +178,8 @@
       "sunday": "2026-12-27",
       "last_sunday_kickoff": "2026-12-28T01:20:00Z",
       "fire_at": "2026-12-28T05:20:00Z",
-      "games": 7,
-      "computed_at": "2026-12-22T01:31:08Z"
+      "games": 9,
+      "computed_at": "2026-12-22T05:01:20Z"
     }
   }
 }
