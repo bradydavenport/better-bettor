@@ -1,7 +1,7 @@
 # `data/` — the committed data files
 
-Everything here is written by a workflow and read by a model, usually over a raw
-URL:
+Written by workflows and read by a model, usually over a raw URL (except the two
+`history*.jsonl` files, which are a frozen archive):
 
 ```
 https://raw.githubusercontent.com/<you>/better-bettor/main/data/<file>
@@ -16,24 +16,87 @@ the file and nothing else. This README is the human version of that.
 | `nfl.csv`, `nfl.html` | rendered views of the same | `render.py` | alongside `nfl.json` |
 | `usage.json` | The Odds API credit counter | `fetch_lines.py` | alongside `nfl.json` |
 | `rosters.json` | starting QB + absences per team | `fetch_rosters.py` | Wed + Sat evenings ET |
-| `history.jsonl` | append-only line ledger, all 10 books | `fetch_lines.py` | every pull |
-| `history_backfill.jsonl` | the same schema rebuilt from git history | `scripts/backfill_history.py` | on demand |
+| `history.jsonl` | **FROZEN** archive of the line ledger up to the Postgres cutover | nothing | never |
+| `history_backfill.jsonl` | **FROZEN** pre-ledger rows rebuilt from git history | nothing | never |
 | `sniped.json` | which closes have already been captured | `scripts/close_gate.py` | every snipe |
 
 `nfl.json` is documented in the root [README](../README.md#output-shape).
-`rosters.json`, `history.jsonl` and `sniped.json` are documented below.
+The ledger, `rosters.json` and `sniped.json` are documented below.
 
 ---
 
-## `history.jsonl` — the line ledger
+## The line ledger (Postgres)
 
-One JSON object per line: **book × game × market × outcome**, written from the raw
-API response on every pull, before normalization touches anything. Append-only —
-never rewritten, deduped or sorted. Repeat rows with no movement are data: they
-prove the line held.
+One row per **book × game × market × outcome**, written from the raw API response
+on every pull, before normalization touches anything. Repeat rows with no movement
+are data: they prove the line held.
 
-`nfl.json` carries Pinnacle alone; this carries all 10 books, which is the point.
-It is what closing-line value is computed from.
+`nfl.json` carries Pinnacle alone; the ledger carries all 10 books, which is the
+point. It is what closing-line value is computed from.
+
+**Neon Postgres is the source of truth and the only live copy.**
+
+| file | role |
+|---|---|
+| `db/schema.sql` | the schema, idempotent (`IF NOT EXISTS` throughout) |
+| `scripts/db.py` | connection + the single ingestion path |
+| `scripts/db_ingest.py` | loads ledger rows from JSONL and verifies them: recovery after a failed write |
+| `scripts/db_backup.py` | weekly `pg_dump` + row-count manifest → GitHub Release assets |
+| `scripts/db_restore_check.py` | restores a dump into an empty scratch database and matches the counts |
+
+`DATABASE_URL` is the **direct** Neon URL (no `-pooler`). Every use here is on
+the direct side of Neon's guidance: schema changes, `pg_dump`, and short
+single-transaction writes. `db.py` warns if handed a pooled URL.
+
+One table grows: `observations` holds **every** observation from every pull, not
+only those where the price moved. Change-only storage was rejected: a book
+restamping `last_update` without moving its price would leave no row, and change
+detection races when `pull-lines` and `snipe-closes` write concurrently. A row
+existing for a pull *is* the record that the book offered that market, so there is
+no coverage table.
+
+### When a write fails
+
+The write is retried twice. If it still fails, `nfl.json` is written and committed
+as usual (the credits are already spent), the rows are saved to the run's artifact
+under `unwritten/`, `alarm:db-write` opens, and **the run goes red**. The sniper
+keeps polling for later closes first and goes red when it exits.
+
+Artifacts expire after 30 days. To recover:
+
+```bash
+gh run download <run-id> --dir recovered
+python3 scripts/db_ingest.py $(find recovered -path '*unwritten*' -name '*.jsonl')
+```
+
+It is safe to repeat and verifies every row landed. Then close the issue by hand.
+
+### Backups
+
+`db-backup.yml` dumps weekly, restores the dump into a throwaway server, and
+publishes only if every table's row count matches. A failure opens
+`alarm:db-backup`. To restore: `gunzip -c <file> > x.dump && pg_restore -d <target>
+--no-owner x.dump`, with Postgres 18 client tools.
+
+**Backups are public.** The repo is public, so Release dumps are world-readable.
+Odds data only — never bets, stakes or bankroll. `db_backup.py` enforces this
+with a table allowlist and refuses to publish a dump containing anything else.
+
+### The frozen archive
+
+`history.jsonl` and `history_backfill.jsonl` are the ledger as it stood at the
+cutover. **Nothing writes to them and nothing should**: `history.jsonl` was heading
+for GitHub's 100 MB push limit. Every row is also in Postgres, which can be
+rechecked at any time:
+
+```bash
+python3 scripts/db_ingest.py --verify-only data/history.jsonl data/history_backfill.jsonl
+```
+
+The backfill file holds **Pinnacle only**, because Pinnacle is the only book that
+was ever pulled before the ledger existed.
+
+Their fields, which are also the shape of an `unwritten/` file:
 
 | field | meaning |
 |---|---|
@@ -46,11 +109,8 @@ It is what closing-line value is computed from.
 | `price` | American odds |
 | `point` | spread/total number, `null` for `h2h`. **API convention: negative = favored** — the opposite sign from `nfl.json`'s `spread` field |
 | `source` | `live`, or `git_backfill` for rows reconstructed from git |
-| `writer` | which workflow produced the row (`pull-lines`, `snipe-closes`, `git_backfill`, `manual`). Replay dedupes on `(fetched_at, writer)` — two writers can legitimately pull in the same second, so `fetched_at` alone is not an identity. Rows written before this field existed have no `writer`; the ledger is append-only so they were not rewritten. |
+| `writer` | which workflow produced the row (`pull-lines`, `snipe-closes`, `opener`, `snipe-test`, `git_backfill`, `manual`). A pull's identity is `(writer, fetched_at)` — two writers can legitimately pull in the same second. Archive rows from before this field existed have no `writer`; Postgres stores them as `unknown`. |
 | `exchange` | `true` on `kalshi` / `novig` only. Their prices are peer-to-peer and almost certainly exclude platform fees, so they are not directly comparable to a book's vig-inclusive line. **Flag only — no price is adjusted**, because that needs a fee schedule we don't have. Absent means an ordinary sportsbook. |
-
-`.gitattributes` sets `merge=union` on this file so concurrent appends from three
-workflows reconcile instead of conflicting.
 
 ### `nfl.json._meta.last_pull`
 
@@ -62,10 +122,6 @@ It has to be a map. `_meta.fetched_at` — or a single `writer` field — record
 only whoever wrote last, so a Sunday snipe would refresh it while the daily pull
 had been dead for days. The map is the only shape that can answer "when did
 *pull-lines* last run".
-
-The backfill file recovers **Pinnacle only**, because Pinnacle is the only book
-that was ever pulled before the ledger existed. It invents nothing for the others,
-and it skips markets that `--merge` carried forward rather than dating them wrong.
 
 ## `sniped.json` — closes already captured
 
@@ -79,36 +135,6 @@ close cannot be recovered later.
 was never captured **and whose miss has already been reported**. The gate looks
 back 6 hours for misses, which is 24 runs at `*/15`; without this the same game
 would page every 15 minutes. Each game is reported exactly once.
-
-## Postgres ledger (dual-write period)
-
-The ledger is moving to Neon Postgres. **During dual-write, `history.jsonl`
-remains authoritative** — every pull writes both, a database failure only warns,
-and `db-parity.yml` compares them daily. Cutover waits on a clean parity streak,
-not a date.
-
-| file | role |
-|---|---|
-| `db/schema.sql` | the schema, idempotent (`IF NOT EXISTS` throughout) |
-| `scripts/db.py` | connection + the single ingestion path shared by the live writer and the migration |
-| `scripts/migrate_jsonl_to_db.py` | one-off JSONL load, with exact row-level verification |
-| `scripts/db_parity.py` | daily JSONL-vs-Postgres comparison → `alarm:db-parity` |
-| `scripts/db_backup.py` | weekly `pg_dump` → GitHub Release asset |
-
-`DATABASE_URL` is the **direct** Neon URL (no `-pooler`). Every use here is on
-the direct side of Neon's guidance: schema migrations, `pg_dump`, and short
-single-transaction writes. `db.py` warns if handed a pooled URL.
-
-One table grows: `observations` holds **every** observation from every pull, not
-only those where the price moved. Change-only storage was designed first and
-rejected — parity on `last_update` can never pass under it (a book restamping
-without moving its price emits no row), and change detection races when
-`pull-lines` and `snipe-closes` write concurrently. A row existing for a pull
-*is* the record that the book offered that market, so there is no coverage table.
-
-**Backups are public.** The repo is public, so Release dumps are world-readable.
-Odds data only — never bets, stakes or bankroll. `db_backup.py` enforces this
-with a table allowlist and refuses to publish a dump containing anything else.
 
 `opener` is the per-week record of the **next-week line opener**, keyed on the
 **Sunday's** ISO week:
@@ -155,13 +181,15 @@ lost to a feature meant to add data.
 
 ## Alarms
 
-Three conditions open a GitHub issue rather than just annotating a log, because
+These open a GitHub issue rather than just annotating a log, because
 nobody reads a green run's log:
 
 | label | fixed title | kind |
 |---|---|---|
 | `alarm:pull-lines-stale` | `[alarm] pull-lines has stopped pulling` | condition — auto-closes |
 | `alarm:book-missing-<book>` | `[alarm] book returning 0 games: <book>` | condition — auto-closes, one label per book |
+| `alarm:db-backup` | `[alarm] the odds database backup is failing` | condition — auto-closes |
+| `alarm:db-write` | `[alarm] ledger rows did not reach Postgres` | **event — never auto-closes** |
 | `alarm:missed-close` | `[alarm] closing line missed` | **event — never auto-closes** |
 
 Conditions comment at most once per day while firing and close themselves with a
@@ -174,8 +202,8 @@ reported once with no throttle.
 Coverage **warnings** (a book below its own baseline but still present) stay
 annotations only — normal book-by-book variance is not worth a notification.
 
-Runs stay green either way; `::error::` annotations don't fail a job, and the
-router always exits 0. `.github/workflows/test-alarm.yml` is a manual
+Most of these leave the run green: `::error::` annotations don't fail a job, and
+the router always exits 0. The two database alarms are the exception and fail it. `.github/workflows/test-alarm.yml` is a manual
 `workflow_dispatch` that opens and then closes a `[test]` issue, to confirm the
 channel still works.
 

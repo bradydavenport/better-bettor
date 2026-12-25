@@ -1,9 +1,9 @@
 """
 db.py — the Postgres side of the odds ledger.
 
-ONE ingestion path, used by both the live dual-write in fetch_lines.py and the
-one-off JSONL migration. That is deliberate: if the migration had its own writer,
-parity between the two would be a coincidence rather than a property.
+Postgres is the source of truth. There is ONE ingestion path, used by both the
+live writer in fetch_lines.py and scripts/db_ingest.py, so rows recovered from a
+failed write are stored exactly as the live writer would have stored them.
 
 CONNECTIONS
 -----------
@@ -18,7 +18,7 @@ IDEMPOTENCY
 -----------
 A whole pull is one transaction: the `pulls` row, every `outcomes` row it needed
 and every `observations` row commit together or not at all. There is no partial
-state to repair, which is what the JSONL replay machinery existed for.
+state to repair.
 
 On top of that, every insert is conflict-safe:
   pulls         UNIQUE (pull_key)              -- a retried step is a no-op
@@ -68,7 +68,7 @@ def connect(url=None, autocommit=False):
     u = database_url(url)
     if not u:
         return None
-    return _psycopg().connect(u, autocommit=autocommit)
+    return _psycopg().connect(u, autocommit=autocommit, connect_timeout=15)
 
 
 def apply_schema(conn, path=None):
@@ -96,11 +96,11 @@ def pull_key(writer, fetched_at):
     """The identity of a pull: who pulled, and when.
 
     Derived from the pull itself rather than from the run that wrote it, so the
-    live dual-write and the migration produce the SAME key for the same pull and
+    live writer and db_ingest.py produce the SAME key for the same pull and
     whichever arrives second is a no-op. A run-scoped key (run id + attempt)
     looks like better retry protection but is not: a retried step re-fetches, so
     it gets a new fetched_at and is honestly a new observation either way — while
-    the run-scoped name would let the migration insert the same moment twice
+    the run-scoped name would let an ingest insert the same moment twice
     under a different key.
     """
     ts = fetched_at
@@ -204,9 +204,8 @@ class Writer:
                    markets_requested=None, commit=True):
         """Write one pull's worth of history rows in a single transaction.
 
-        `rows` are history-ledger dicts — exactly the shape fetch_lines.py
-        appends to data/history.jsonl — so the live writer and the migration
-        share this code rather than agreeing by accident.
+        `rows` are the dicts fetch_lines.history_rows() builds, which is also
+        the shape of the frozen data/history.jsonl.
 
         Returns (pull_id, observations_inserted). An already-written pull_key
         returns its existing id and 0.
@@ -251,8 +250,8 @@ class Writer:
 def reconstruct_rows(conn, writer=None):
     """Every observation back out in history-ledger shape.
 
-    This is what migration verification compares against the source JSONL. It
-    reads through the same joins a consumer would, so a verification pass is
+    This is what db_ingest.py's verification compares against its source files.
+    It reads through the same joins a consumer would, so a verification pass is
     also a smoke test of the schema's readability.
     """
     sql = """
@@ -281,3 +280,23 @@ def reconstruct_rows(conn, writer=None):
                 "last_update": last_update, "writer": wr, "source": src,
                 "home": home, "away": away, "commence_time": commence,
             }
+
+
+def recent_coverage(conn, sport_key, pulls):
+    """{pull_id: {book: {event_id, ...}}} for the most recent live pulls."""
+    out = {}
+    with conn.cursor() as cur:
+        cur.execute("""
+          WITH recent AS (
+            SELECT p.id FROM pulls p JOIN sports s ON s.id = p.sport_id
+            WHERE s.key = %s AND p.source = 'live'
+            ORDER BY p.fetched_at DESC LIMIT %s)
+          SELECT DISTINCT ob.pull_id, b.key, oc.event_id
+          FROM observations ob
+          JOIN recent       ON recent.id = ob.pull_id
+          JOIN outcomes oc  ON oc.id = ob.outcome_id
+          JOIN books b      ON b.id = oc.book_id
+        """, (sport_key, pulls))
+        for pull_id, book, event_id in cur:
+            out.setdefault(pull_id, {}).setdefault(book, set()).add(event_id)
+    return out

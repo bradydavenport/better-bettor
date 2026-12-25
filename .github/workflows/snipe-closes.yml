@@ -87,10 +87,8 @@ jobs:
         id: snipe
         env:
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
-          # See pull-lines.yml: a missing DATABASE_URL here was silent too, and
-          # --require-db turns it into alarm:db-write. Rehearsal (test_mode) runs
-          # dual-write as well, tagged writer=snipe-test, because those rows land
-          # in the JSONL and parity compares the two.
+          # See pull-lines.yml. Rehearsal (test_mode) writes to the ledger too,
+          # tagged writer=snipe-test so it can never be graded as a close.
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -124,6 +122,7 @@ jobs:
           fi
 
           PULLS=0
+          LEDGER_FAILURES=0
           JUST_PULLED=0
           while :; do
             NOW=$(date -u +%s)
@@ -159,7 +158,6 @@ jobs:
 
             if [ "$PULL" = "true" ] && [ "$DRY_RUN" != "true" ]; then
               echo "::group::pull $((PULLS + 1)) — reason=$REASON ${OWEEK:+week=$OWEEK} ${COUNT:+$COUNT game(s) through $HORIZON}"
-              BEFORE=$(stat -c%s data/history.jsonl 2>/dev/null || echo 0)
               # writer=opener for an opener pull, so "every snipe-closes row is a
               # close" stays true and CLV grading can rely on it. Rehearsal mode
               # still overrides both to snipe-test.
@@ -167,11 +165,22 @@ jobs:
               if [ "$REASON" = "opener" ] && [ "$TEST_MODE" != "true" ]; then
                 PULL_WRITER=opener
               fi
+              RC=0
               python3 fetch_lines.py --sport nfl --days 12 --drop-empty --merge \
                 --markets all --out data/nfl.json --no-render --force \
                 --writer "$PULL_WRITER" --require-db \
-                --alarms-out "$RUNNER_TEMP/pull-alarms.json"
-              tail -c +$((BEFORE + 1)) data/history.jsonl > "$RUNNER_TEMP/out/new_rows.jsonl"
+                --spill-dir "$RUNNER_TEMP/out/unwritten" \
+                --alarms-out "$RUNNER_TEMP/pull-alarms.json" || RC=$?
+              # 3 = everything worked except the ledger write. The rows are saved
+              # and the alarm is routed below, so finish recording this snipe and
+              # KEEP POLLING: dying here would also cost every later close in this
+              # job's window. The job still fails at the end.
+              if [ "$RC" = 3 ]; then
+                LEDGER_FAILURES=$((LEDGER_FAILURES + 1))
+              elif [ "$RC" != 0 ]; then
+                python3 scripts/alarm.py --from-file "$RUNNER_TEMP/pull-alarms.json" || true
+                exit "$RC"
+              fi
               cp data/nfl.json data/usage.json "$RUNNER_TEMP/out/"
               python3 scripts/alarm.py --from-file "$RUNNER_TEMP/pull-alarms.json" || true
 
@@ -187,12 +196,11 @@ jobs:
               fi
 
               if [ "$TEST_MODE" = "true" ]; then
-                # Never commit a rehearsal's snipe marks. Ledger rows are already
-                # tagged writer=snipe-test, so they are safe to keep.
-                git add data/nfl.json data/usage.json data/history.jsonl
+                # Never commit a rehearsal's snipe marks.
+                git add data/nfl.json data/usage.json
                 git commit -q -m "data: snipe-test rehearsal pull (not a close)"
               else
-                git add data/nfl.json data/usage.json data/history.jsonl data/sniped.json
+                git add data/nfl.json data/usage.json data/sniped.json
                 git commit -q -m "${MSG:-data: snipe}"
               fi
               if [ "$REASON" = "opener" ]; then
@@ -231,6 +239,10 @@ jobs:
           done
           echo "pulls=$PULLS" >> "$GITHUB_OUTPUT"
           echo "completed with $PULLS pull(s)"
+          if [ "$LEDGER_FAILURES" -gt 0 ]; then
+            echo "::error::$LEDGER_FAILURES pull(s) did NOT reach Postgres. Their rows are in this run's artifact under unwritten/ — see the alarm:db-write issue."
+            exit 1
+          fi
 
       - name: Prove the rehearsal left the real snipe state alone
         if: github.event.inputs.test_mode == 'true'
@@ -245,9 +257,12 @@ jobs:
           fi
 
       - name: Upload this run's outputs
-        if: always() && hashFiles(format('{0}/out/new_rows.jsonl', runner.temp)) != ''
+        # Not gated on hashFiles(): it only sees the workspace, so a check on
+        # runner.temp was always empty and this step never once ran.
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: snipe-outputs-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/out
+          if-no-files-found: ignore      # a run that pulled nothing
           retention-days: 30

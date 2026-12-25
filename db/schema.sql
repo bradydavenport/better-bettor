@@ -56,8 +56,8 @@ CREATE TABLE IF NOT EXISTS outcomes (
 
 CREATE TABLE IF NOT EXISTS pulls (
   id                serial PRIMARY KEY,
-  -- Stable across retries: "<run_id>:<attempt>:<iteration>:<writer>". A retried
-  -- step is then a no-op instead of a second observation of the same moment.
+  -- "<writer>:<fetched_at>", from db.pull_key(). Writing the same pull twice is
+  -- then a no-op instead of a second observation of the same moment.
   pull_key          text NOT NULL UNIQUE,
   fetched_at        timestamptz NOT NULL,
   writer            text NOT NULL,        -- pull-lines | snipe-closes | snipe-test | git_backfill
@@ -71,9 +71,8 @@ CREATE INDEX IF NOT EXISTS pulls_writer  ON pulls (writer, fetched_at DESC);
 -- EVERY observation from EVERY pull, not only the ones where the price moved.
 --
 -- Change-only storage was designed first and rejected for two reasons that have
--- nothing to do with size. (1) Parity against the JSONL ledger can never pass,
--- because a book restamping `last_update` without moving its price produces no
--- row at all. (2) Change detection has to read "the previous row in this
+-- nothing to do with size. (1) It loses data: a book restamping `last_update`
+-- without moving its price produces no row at all. (2) Change detection has to read "the previous row in this
 -- series", and pull-lines and snipe-closes write concurrently: a transaction for
 -- t1 committing after one for t2 compares against the wrong predecessor and
 -- silently corrupts the reconstructed series. Storing every observation has

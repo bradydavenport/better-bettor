@@ -25,9 +25,8 @@ data/*.html
 # can never come back and fight it.
 .usage.json
 
-# derived, rebuilt from git on demand by scripts/backfill_history.py — the real
-# append-only ledger is data/history.jsonl, which IS tracked
-# (data/history_backfill.jsonl is committed once as a snapshot, then regenerated)
+# ledger rows a local pull could not write to Postgres (scripts/db_ingest.py)
+unwritten/
 
 # roster fetcher run log (the workflow tees to it to build the commit subject)
 fetch.log

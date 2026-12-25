@@ -6,16 +6,12 @@ of rebasing (which can conflict, and did so on nfl.json and sniped.json, neither
 of which has a merge driver), the caller resets hard to origin/main and replays:
 
     git fetch origin && git reset --hard origin/main
-    python3 scripts/replay_outputs.py --rows new_rows.jsonl --ids sniped_ids.json \
-        --nfl nfl.json --usage usage.json
+    python3 scripts/replay_outputs.py --ids sniped_ids.json --nfl nfl.json \
+        --usage usage.json
     git add ... && git commit && git push
 
 Reset-plus-replay cannot produce a conflict, because nothing is being merged
 textually. Each file gets the rule that is actually correct for it:
-
-  history.jsonl   APPEND. Both sides' rows are real observations of real prices;
-                  neither supersedes the other. Deduped on (fetched_at, writer)
-                  in case a push landed but reported failure.
 
   sniped.json     SET UNION. A game either had its close captured or it did not,
                   and both sides' knowledge is additive. The earlier sniped_at
@@ -55,43 +51,6 @@ def _iso_key(doc, field):
         return (doc.get("_meta") or {}).get(field) or ""
     except AttributeError:
         return ""
-
-
-def replay_rows(rows_file, dest):
-    """Append our ledger rows, unless they are demonstrably already there."""
-    ours = [l for l in Path(rows_file).read_text().splitlines() if l.strip()]
-    if not ours:
-        return 0, "no rows to replay"
-    # identity of this run's batch: every row shares one (fetched_at, writer)
-    try:
-        first = json.loads(ours[0])
-        ident = (first.get("fetched_at"), first.get("writer"))
-    except ValueError:
-        ident = (None, None)
-
-    dest = Path(dest)
-    if dest.exists() and ident != (None, None):
-        # only the tail can plausibly hold them; bounded so this stays cheap
-        size = dest.stat().st_size
-        with open(dest, "rb") as f:
-            if size > 8 * 1024 * 1024:
-                f.seek(size - 8 * 1024 * 1024)
-                f.readline()
-            tail = f.read().decode("utf-8", "replace")
-        for line in tail.splitlines():
-            try:
-                r = json.loads(line)
-            except ValueError:
-                continue
-            if (r.get("fetched_at"), r.get("writer")) == ident:
-                return 0, (f"rows for {ident} are already present — the push "
-                           f"landed despite reporting failure; not duplicating")
-
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    with open(dest, "a") as f:
-        for line in ours:
-            f.write(line + "\n")
-    return len(ours), f"appended {len(ours)} rows"
 
 
 def replay_ids(ids_file, dest):
@@ -158,7 +117,10 @@ def replay_newest(ours_file, dest, stamp_field):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--rows", help="this run's new history rows (.jsonl)")
+    # Ignored. A sniper job lives up to 5.5h, so one started before the ledger
+    # moved to Postgres can reset onto this file and still pass --rows; rejecting
+    # it would lose that run's sniped.json. Its rows are in Postgres already.
+    ap.add_argument("--rows", help=argparse.SUPPRESS)
     ap.add_argument("--ids", help="this run's sniped game_ids (.json)")
     ap.add_argument("--nfl", help="this run's nfl.json")
     ap.add_argument("--usage", help="this run's usage.json")
@@ -170,9 +132,6 @@ def main():
     print("[replay] re-applying this run's outputs onto the current checkout",
           file=sys.stderr)
 
-    if args.rows:
-        n, msg = replay_rows(args.rows, d / "history.jsonl")
-        print(f"[replay] history.jsonl: {msg}", file=sys.stderr)
     if args.ids:
         n, msg = replay_ids(args.ids, d / "sniped.json")
         print(f"[replay] sniped.json: {msg}", file=sys.stderr)

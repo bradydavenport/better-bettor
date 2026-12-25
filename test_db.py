@@ -3,14 +3,18 @@ test_db.py — the pure logic around the Postgres ledger.
 
     python -m unittest test_db -v
 
-Everything that needs a live server is verified separately against a real local
-Postgres (see the branch report); these cover the parts that can go wrong without
-one — the writer resolution the migration depends on, and the identity projection
-that makes verification meaningful.
+These cover the parts that can go wrong without a live server: writer resolution,
+the identity projection that makes verification meaningful, what happens to a
+pull's rows when Postgres does not take them, and the workflow wiring.
 """
 
+import json
+import os
+import tempfile
 import unittest
 from datetime import datetime, timezone
+from pathlib import Path
+from unittest import mock
 
 from scripts.db import (
     EXCHANGE_BOOKS,
@@ -20,7 +24,7 @@ from scripts.db import (
     pull_key,
     resolve_writer,
 )
-from scripts.migrate_jsonl_to_db import _iso, group_into_pulls, identity
+from scripts.db_ingest import _iso, group_into_pulls, identity
 
 
 def row(**kw):
@@ -33,7 +37,7 @@ def row(**kw):
 
 
 class TestWriterResolution(unittest.TestCase):
-    """The one transformation the migration performs, so it gets its own tests."""
+    """The one transformation ingestion performs, so it gets its own tests."""
 
     def test_a_tagged_row_keeps_its_writer(self):
         self.assertEqual(resolve_writer(row(writer="snipe-closes")), "snipe-closes")
@@ -124,7 +128,7 @@ class TestPullKey(unittest.TestCase):
 
     TS = "2026-10-13T19:50:15Z"
 
-    def test_live_and_migration_derive_the_same_key(self):
+    def test_the_key_is_writer_and_stamp(self):
         self.assertEqual(pull_key("pull-lines", self.TS),
                          "pull-lines:2026-10-13T19:50:15Z")
 
@@ -149,110 +153,115 @@ class TestPullKey(unittest.TestCase):
         self.assertTrue(k.startswith("pull-lines:"))
 
 
-class TestDbWriteAlarm(unittest.TestCase):
-    """A swallowed database error must still page, or an outage is invisible
-    until the next day's parity run."""
+class TestLedgerWriteFailure(unittest.TestCase):
+    """There is no second copy, so a failed write must save the rows and be loud."""
 
-    def test_failure_produces_a_firing_condition_alarm(self):
-        import fetch_lines as F
-        import os
-        saved = os.environ.get("DATABASE_URL")
-        os.environ["DATABASE_URL"] = "postgresql://nobody@127.0.0.1:1/nope"
-        try:
-            n, alarm = F.dual_write_safely([{"fetched_at": "t", "writer": "w",
-                                             "game_id": "g", "book": "b",
-                                             "market": "h2h", "outcome": "o",
-                                             "price": -110}], pull_key="k")
-        finally:
-            if saved is None:
-                os.environ.pop("DATABASE_URL", None)
-            else:
-                os.environ["DATABASE_URL"] = saved
-        self.assertEqual(n, 0, "a failed write reports zero rows")
-        self.assertIsNotNone(alarm, "and must not fail silently")
-        self.assertEqual(alarm["label"], F.ALARM_DB_WRITE)
-        self.assertEqual(alarm["state"], "firing")
-        self.assertTrue(alarm["auto_close"], "a condition, so it clears itself")
-        self.assertIn("No data is lost", alarm["body"])
+    DEAD = "postgresql://nobody@127.0.0.1:1/nope"
+    KEY = "snipe-closes:2026-12-25T17:15:11Z"
 
-    def test_require_db_turns_a_missing_url_into_an_alarm(self):
-        """Issue #7: the secret was in the db-* workflows but not the pulling
-        ones, so every pull took the silent-skip path. Nothing failed because
-        nothing was attempted, so no alarm could fire, and only the next day's
-        parity check noticed - 892 rows late."""
+    def write(self, url, rows=None, **kw):
         import fetch_lines as F
-        import os
-        saved = os.environ.pop("DATABASE_URL", None)
-        try:
-            n, alarm = F.dual_write_safely([{"fetched_at": "t", "writer": "w"}],
-                                           pull_key="k", require=True)
-        finally:
-            if saved:
-                os.environ["DATABASE_URL"] = saved
-        self.assertEqual(n, 0)
-        self.assertIsNotNone(alarm, "a required database that is absent must page")
+        env = {k: v for k, v in os.environ.items() if k != "DATABASE_URL"}
+        if url:
+            env["DATABASE_URL"] = url
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(F, "DB_RETRY_DELAYS", (0, 0)):
+            return F.write_ledger([row()] if rows is None else rows,
+                                  pull_key=self.KEY, spill_dir=self.dir, **kw)
+
+    def setUp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.dir = td.name
+
+    def saved(self):
+        return [json.loads(l) for f in Path(self.dir).glob("*.jsonl")
+                for l in f.read_text().splitlines()]
+
+    def test_an_unreachable_database_fails_and_saves_the_rows(self):
+        ok, alarm = self.write(self.DEAD, require=True)
+        self.assertFalse(ok)
+        self.assertEqual(self.saved(), [row()])
+        self.assertIn("db_ingest.py", alarm["body"], "show how to recover")
+
+    def test_the_alarm_never_closes_itself(self):
+        """The next good write does not bring these rows back."""
+        _, alarm = self.write(self.DEAD)
         self.assertEqual(alarm["state"], "firing")
-        self.assertEqual(alarm["label"], F.ALARM_DB_WRITE)
+        self.assertFalse(alarm["auto_close"])
+        self.assertEqual(alarm["throttle_hours"], 0, "each failure is its own loss")
+
+    def test_a_missing_url_fails_when_required(self):
+        """Issue #7: nothing was attempted, so nothing failed, so nobody knew."""
+        ok, alarm = self.write(None, require=True)
+        self.assertFalse(ok)
+        self.assertEqual(self.saved(), [row()])
         self.assertIn("DATABASE_URL", alarm["body"])
-        self.assertIn("secrets.DATABASE_URL", alarm["body"],
-                      "the body should show the fix, not just the fault")
 
-    def test_without_require_a_missing_url_stays_quiet(self):
-        """A local run, or a workflow from before the secret existed, is not a
-        fault."""
-        import fetch_lines as F
-        import os
-        saved = os.environ.pop("DATABASE_URL", None)
-        try:
-            self.assertEqual(
-                F.dual_write_safely([{"fetched_at": "t"}], pull_key="k",
-                                    require=False),
-                (0, None))
-        finally:
-            if saved:
-                os.environ["DATABASE_URL"] = saved
+    def test_a_local_run_without_a_database_is_not_a_failure(self):
+        self.assertEqual(self.write(None), (True, None))
+        self.assertEqual(self.saved(), [])
 
-    def test_require_db_still_alarms_when_the_url_is_present_but_broken(self):
-        """require=True must not change the failure path's behaviour."""
-        import fetch_lines as F
-        import os
-        saved = os.environ.get("DATABASE_URL")
-        os.environ["DATABASE_URL"] = "postgresql://nobody@127.0.0.1:1/nope"
-        try:
-            n, alarm = F.dual_write_safely(
-                [{"fetched_at": "t", "writer": "w", "game_id": "g",
-                  "book": "b", "market": "h2h", "outcome": "o", "price": -110}],
-                pull_key="k", require=True)
-        finally:
-            if saved is None:
-                os.environ.pop("DATABASE_URL", None)
-            else:
-                os.environ["DATABASE_URL"] = saved
-        self.assertEqual(n, 0)
-        self.assertEqual(alarm["state"], "firing")
+    def test_a_missing_driver_still_saves_the_rows(self):
+        """db.connect() calls sys.exit() when psycopg is not installed."""
+        with mock.patch("scripts.db.connect", side_effect=SystemExit("no psycopg")):
+            ok, _ = self.write(self.DEAD)
+        self.assertFalse(ok)
+        self.assertEqual(self.saved(), [row()])
 
-    def test_no_database_url_raises_no_alarm_at_all(self):
-        import fetch_lines as F
-        import os
-        saved = os.environ.pop("DATABASE_URL", None)
-        try:
-            n, alarm = F.dual_write_safely([{"fetched_at": "t"}], pull_key="k")
-        finally:
-            if saved:
-                os.environ["DATABASE_URL"] = saved
-        self.assertEqual((n, alarm), (0, None),
-                         "an unconfigured database is not a fault")
+    def test_a_transient_failure_is_retried(self):
+        conn = mock.MagicMock()
+        with mock.patch("scripts.db.connect", side_effect=[OSError("waking"), conn]), \
+                mock.patch("scripts.db.Writer") as w:
+            w.return_value.write_pull.return_value = (1, 1)
+            self.assertEqual(self.write(self.DEAD), (True, None))
+        self.assertEqual(self.saved(), [])
 
-    def test_empty_rows_raise_no_alarm(self):
+    def test_empty_rows_are_not_a_failure(self):
+        self.assertEqual(self.write(self.DEAD, rows=[]), (True, None))
+
+
+class TestCoverageBaselines(unittest.TestCase):
+
+    RAW = [{"id": "g1", "bookmakers": [{"key": "pinnacle"}]}]
+
+    def test_median_of_each_books_share_of_the_pulls_games(self):
         import fetch_lines as F
-        self.assertEqual(F.dual_write_safely([], pull_key="k"), (0, None))
+        pulls = {1: {"a": {1, 2}, "b": {1}}, 2: {"a": {1, 2}, "b": {1, 2}},
+                 3: {"a": {3, 4}, "b": {3}}}
+        with mock.patch("scripts.db.connect"), \
+                mock.patch("scripts.db.recent_coverage", return_value=pulls):
+            self.assertEqual(F.coverage_baselines(), ({"a": 1.0, "b": 0.5}, 3))
+
+    def test_a_missing_book_still_pages_without_baselines(self):
+        import fetch_lines as F
+        def broken():
+            raise OSError("database down")
+        recs = {r["label"]: r["state"] for r in
+                F.coverage_alarm(self.RAW, ["pinnacle", "fanduel"], broken)}
+        self.assertEqual(recs, {"alarm:book-missing-fanduel": "firing",
+                                "alarm:book-missing-pinnacle": "clear"})
+
+
+class TestRestoreCheck(unittest.TestCase):
+
+    def test_differences_are_reported(self):
+        from scripts.db_restore_check import compare
+        self.assertEqual(compare({"observations": 5}, {"observations": 5}), [])
+        self.assertEqual(len(compare({"observations": 5}, {"observations": 4})), 1)
+        self.assertEqual(len(compare({"observations": 5, "pulls": 1},
+                                     {"observations": 5})), 1)
+
+    def test_an_empty_dump_cannot_pass(self):
+        from scripts.db_restore_check import compare
+        self.assertTrue(compare({"observations": 0}, {"observations": 0}))
 
 
 class TestWorkflowWiring(unittest.TestCase):
     """The invariant issue #7 violated.
 
     DATABASE_URL was wired into the db-* workflows but not the ones that pull, so
-    every pull skipped the dual-write silently. Nothing failed, because nothing
+    every pull skipped the database silently. Nothing failed, because nothing
     was attempted. A unit test of fetch_lines.py could never have caught that —
     the bug lived entirely in YAML — so this asserts the wiring itself.
     """
@@ -285,8 +294,21 @@ class TestWorkflowWiring(unittest.TestCase):
     def test_every_pulling_step_passes_require_db(self):
         for fname, step, run, _env in self._fetch_lines_steps():
             self.assertIn("--require-db", run,
-                          f"{fname} / {step!r} would skip the dual-write "
+                          f"{fname} / {step!r} would skip the ledger "
                           f"silently if the secret went missing")
+
+    def test_unwritten_rows_go_where_the_artifact_upload_looks(self):
+        for fname, step, run, _env in self._fetch_lines_steps():
+            self.assertIn('--spill-dir "$RUNNER_TEMP/out/unwritten"', run,
+                          f"{fname} / {step!r}")
+            self.assertIn("path: ${{ runner.temp }}/out\n",
+                          (Path(".github/workflows") / fname).read_text())
+
+    def test_nothing_in_ci_touches_the_frozen_archive(self):
+        for f in sorted(Path(".github/workflows").glob("*.yml")) + [
+                Path("scripts/push_with_replay.sh"), Path("fetch_lines.py")]:
+            self.assertNotIn("history.jsonl", f.read_text(), f.name)
+            self.assertNotIn("history_backfill", f.read_text(), f.name)
 
     def test_rosters_deliberately_has_no_database_url(self):
         """fetch_rosters.py writes only data/rosters.json and the schema has no

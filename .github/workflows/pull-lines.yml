@@ -71,13 +71,6 @@ jobs:
           MARKETS_OVERRIDE: ${{ github.event.inputs.markets }}
         run: python3 scripts/plan_pull.py --nfl data/nfl.json
 
-      - name: Note the ledger size before the pull
-        if: steps.plan.outputs.skip != 'true' 
-        run: |
-          mkdir -p "$RUNNER_TEMP/out"
-          stat -c%s data/history.jsonl 2>/dev/null > "$RUNNER_TEMP/out/offset" \
-            || echo 0 > "$RUNNER_TEMP/out/offset"
-
       # The credit guard was inert in CI for its whole life: Usage read a
       # gitignored file, so every run started at zero and check() never fired.
       # It now reads the committed data/usage.json; this proves it still blocks.
@@ -88,22 +81,28 @@ jobs:
       - name: Pull NFL lines
         id: pull
         if: steps.plan.outputs.skip != 'true'
+        # Not leniency: the last step fails the job. This lets a pull whose ledger
+        # write failed still alarm, save its rows and commit nfl.json first. A pull
+        # that failed outright never sets pulled=true, so those steps skip.
+        continue-on-error: true
         env:
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           MARKETS: ${{ steps.plan.outputs.markets }}
-          # DIRECT Neon url. Its absence used to be SILENT: the secret was wired
-          # into the db-* workflows but not this one, so every pull skipped the
-          # dual-write without failing and Postgres quietly stopped receiving
-          # data (issue #7, 892 rows). --require-db makes that an alarm.
+          # DIRECT Neon url. Postgres is the only live copy of the ledger, and
+          # --require-db makes a missing secret a failed run: it was once absent
+          # here and every pull skipped the database in silence (issue #7).
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: |
           python fetch_lines.py --sport nfl --days 12 --drop-empty --merge \
             --markets "$MARKETS" --out data/nfl.json --no-render --force \
             --writer pull-lines --require-db \
+            --spill-dir "$RUNNER_TEMP/out/unwritten" \
             --alarms-out "$RUNNER_TEMP/pull-alarms.json"
 
-      - name: Route coverage alarms to issues
-        if: steps.pull.outputs.pulled == 'true'
+      - name: Route coverage and ledger alarms to issues
+        # Not gated on pulled=true, and neither is the upload: a pull can fail its
+        # ledger write and then crash, and its rows must survive that too.
+        if: always() && steps.pull.outcome != 'skipped'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -114,18 +113,18 @@ jobs:
       - name: Capture this run's outputs
         if: steps.pull.outputs.pulled == 'true'
         run: |
-          BEFORE=$(cat "$RUNNER_TEMP/out/offset")
-          tail -c +$((BEFORE + 1)) data/history.jsonl > "$RUNNER_TEMP/out/new_rows.jsonl"
+          mkdir -p "$RUNNER_TEMP/out"
           cp data/nfl.json data/usage.json "$RUNNER_TEMP/out/"
-          echo "captured $(wc -l < "$RUNNER_TEMP/out/new_rows.jsonl") new ledger rows"
 
       # Before any push attempt, so a total push failure is still recoverable.
+      # Also carries unwritten/, the only copy of rows Postgres did not take.
       - name: Upload outputs as an artifact
-        if: steps.pull.outputs.pulled == 'true'
+        if: always() && steps.pull.outcome != 'skipped'
         uses: actions/upload-artifact@v7
         with:
           name: pull-lines-outputs-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/out
+          if-no-files-found: ignore
           retention-days: 30
 
       # Gated on the pull actually happening. A run that made no API call — the
@@ -136,7 +135,7 @@ jobs:
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/nfl.json data/usage.json data/history.jsonl
+          git add data/nfl.json data/usage.json
           if git diff --cached --quiet; then
             echo "no changes"
             exit 0
@@ -154,10 +153,9 @@ jobs:
             fi
             git reset --hard origin/main
             python3 scripts/replay_outputs.py \
-              --rows "$RUNNER_TEMP/out/new_rows.jsonl" \
               --nfl  "$RUNNER_TEMP/out/nfl.json" \
               --usage "$RUNNER_TEMP/out/usage.json"
-            git add data/nfl.json data/usage.json data/history.jsonl
+            git add data/nfl.json data/usage.json
             git diff --cached --quiet || git commit -m "data: refresh NFL lines — $MARKETS (replay $attempt)"
           done
           exit 1
@@ -165,10 +163,20 @@ jobs:
           MARKETS: ${{ steps.plan.outputs.markets }}
 
       - name: Note a skipped pull
-        if: steps.pull.outputs.pulled != 'true'
+        if: steps.pull.outputs.pulled != 'true' && steps.pull.outcome != 'failure'
         run: |
           if [ "${{ steps.plan.outputs.skip }}" = "true" ]; then
             echo "skipped by the recency guard — pull-lines already pulled today"
           else
             echo "no API call was made — nothing written, nothing committed"
           fi
+
+      - name: Fail the run if the pull or its ledger write failed
+        if: always() && steps.pull.outcome == 'failure'
+        run: |
+          if [ "${{ steps.pull.outputs.pulled }}" = "true" ]; then
+            echo "::error::nfl.json was updated, but this pull's ledger rows did NOT reach Postgres. They are in this run's artifact under unwritten/ — see the alarm:db-write issue."
+          else
+            echo "::error::the pull itself failed; see the 'Pull NFL lines' step"
+          fi
+          exit 1
