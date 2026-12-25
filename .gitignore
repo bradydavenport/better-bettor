@@ -31,3 +31,4 @@ data/*.html
 
 # roster fetcher run log (the workflow tees to it to build the commit subject)
 fetch.log
+probe/
