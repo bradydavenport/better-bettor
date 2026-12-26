@@ -70,7 +70,9 @@ Env:
 import argparse
 import json
 import os
+import statistics
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -179,115 +181,115 @@ def _now_iso():
 
 ALARM_DB_WRITE = "alarm:db-write"
 
+# Exit status for "everything else worked, but the ledger write did not". Distinct
+# so the sniper's loop can tell it from a failed pull: it must finish recording
+# this one and keep polling, because later closes are still there to be captured.
+EXIT_LEDGER_FAILED = 3
+DB_RETRY_DELAYS = (2, 5)        # seconds; Neon can be waking from scale-to-zero
 
-def _db_alarm(state, body):
+
+def spill_rows(rows, spill_dir, pull_key):
+    """Save rows Postgres did not take. Returns the path, or None if that failed.
+
+    One file per pull, never overwritten: the sniper can fail several times in
+    one job and each file is the only copy of its rows.
+    """
+    try:
+        path = Path(spill_dir) / (pull_key.replace(":", "-") + ".jsonl")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return path
+    except OSError as e:
+        print(f"::error::could not save the unwritten rows either ({e}) — this "
+              f"pull's ledger rows are LOST")
+        return None
+
+
+def _ledger_failure(rows, pull_key, spill_dir, why):
+    """Save the rows, annotate, and build the alarm for a failed ledger write.
+
+    An EVENT, not a condition: the next pull succeeding does not bring these rows
+    back, so the issue must not close itself while they sit in an artifact that
+    expires.
+    """
+    path = spill_rows(rows, spill_dir, pull_key)
+    print(f"::error::ledger write FAILED for {pull_key} — {why}")
+    run_id = os.getenv("GITHUB_RUN_ID")
+    if path is None:
+        fate = (f"**The {len(rows):,} rows could not be saved to disk either. They "
+                f"are lost.**")
+    else:
+        fetch = (f"gh run download {run_id} --dir recovered\n" if run_id else "")
+        files = (f"$(find recovered -name '{path.name}')" if run_id else str(path))
+        fate = (f"**{len(rows):,} rows are not in Postgres.** They were saved as "
+                f"`{path.name}`"
+                + (" in this run's artifact, which **expires in 30 days**"
+                   if run_id else "")
+                + f". Once the run has finished and the database is reachable:\n\n"
+                  f"```bash\n{fetch}python3 scripts/db_ingest.py {files}\n```\n\n"
+                  f"That is safe to repeat and verifies the rows landed. Then close "
+                  f"this issue; it does not close itself.")
     return {"label": ALARM_DB_WRITE,
-            "title": "[alarm] the Postgres dual-write is failing",
-            "body": body, "state": state, "throttle_hours": 24,
-            "auto_close": True}
+            "title": "[alarm] ledger rows did not reach Postgres",
+            "body": (f"Pull `{pull_key}` could not be written:\n\n```\n{why}\n```\n\n"
+                     f"{fate}\n\nCheck: is the Neon project suspended or over its "
+                     f"limits, is the `DATABASE_URL` secret set, passed to the "
+                     f"pulling step's `env:` and valid, and is it still the DIRECT "
+                     f"(non-pooled) URL?"),
+            "state": "firing", "throttle_hours": 0, "auto_close": False}
 
 
-def dual_write_safely(rows, pull_key, sport="americanfootball_nfl", require=False):
-    """Mirror this pull into Postgres. Never fails the run.
+def write_ledger(rows, pull_key, sport="americanfootball_nfl", require=False,
+                 spill_dir="unwritten"):
+    """Write this pull to Postgres, the ledger's only live copy.
 
-    DUAL-WRITE PERIOD: the JSONL ledger stays authoritative. A database failure
-    here warns and is swallowed, because losing a pull we already paid credits
-    for in order to report a connection error would be a bad trade. Once a daily
-    parity check has been clean for a fortnight the JSONL side gets retired and
-    this becomes the only writer — at which point it should start failing loudly.
+    Returns (ok, alarm_record_or_None) and never raises: the caller still has an
+    nfl.json to write from a response we already paid for, and exits
+    EXIT_LEDGER_FAILED once it has. Retrying is safe because pull_key makes a
+    write that landed but reported failure a no-op.
 
-    `require=True` (--require-db) means this workflow is EXPECTED to write to
-    Postgres, so a missing DATABASE_URL is a misconfiguration and alarms rather
-    than skipping quietly. That distinction is the whole fix for issue #7: the
-    secret was wired into the db-* workflows but not into the ones that actually
-    pull, so every pull took the silent-skip path, Postgres silently stopped
-    receiving data, and no db-write alarm could fire because nothing had failed —
-    nothing had been attempted. Only the next day's parity check noticed, and
-    only because it compares against the JSONL.
-
-    Without `require`, a missing DATABASE_URL is still a quiet no-op, which is
-    what a local run or a pre-secret workflow should do.
-
-    Returns (observations_written, alarm_record_or_None). Swallowing the error
-    but staying silent would mean a database outage surfaced only through the
-    next day's parity check, so a failure raises alarm:db-write — a condition,
-    which auto-closes on the next successful write.
+    `require` (--require-db) makes a missing DATABASE_URL a failure. The pulling
+    workflows pass it: the secret was once missing from them and every pull
+    skipped the database in silence (issue #7). A local run without a database is
+    not a fault, but it does say that nothing was recorded.
     """
     if not rows:
-        return 0, None
-    try:
-        from scripts import db
-    except ImportError as e:
-        print(f"[warn] dual-write unavailable ({e})", file=sys.stderr)
-        if require:
-            return 0, _db_alarm(
-                "firing",
-                f"This workflow ran with `--require-db`, but the Postgres client "
-                f"could not be imported:\n\n```\n{e}\n```\n\nIs "
-                f"`psycopg[binary]` still in `requirements.txt`, and does the "
-                f"workflow install it before pulling?")
-        return 0, None
+        return True, None
+    from scripts import db
     if not db.database_url():
         if require:
-            msg = ("this workflow ran with --require-db but DATABASE_URL is not "
-                   "in its environment")
-            print(f"::warning::dual-write skipped — {msg}")
-            print(f"[warn] {msg}", file=sys.stderr)
-            return 0, _db_alarm(
-                "firing",
-                f"**`DATABASE_URL` is missing from this workflow's environment.**\n\n"
-                f"The pull ran with `--require-db`, so Postgres was expected to "
-                f"receive it. Nothing was attempted, so nothing failed — which is "
-                f"exactly how this hid before: the secret was wired into the "
-                f"`db-*` workflows but not the ones that pull, so every pull took "
-                f"the silent-skip path and only the daily parity check noticed "
-                f"(issue #7, 892 rows).\n\n"
-                f"Add to the pulling step's `env:`\n\n"
-                f"```yaml\n"
-                f"DATABASE_URL: ${{{{ secrets.DATABASE_URL }}}}\n"
-                f"```\n\n"
-                f"**No data is lost** — `data/history.jsonl` still has this "
-                f"pull's rows, and `db-migrate.yml` backfills the gap "
-                f"idempotently. This issue closes itself on the next successful "
-                f"write.")
-        print("[note] no DATABASE_URL — JSONL only, no dual-write", file=sys.stderr)
-        return 0, None
-    conn = None
-    try:
-        conn = db.connect()
-        w = db.Writer(conn)
-        pull_id, n = w.write_pull(rows, pull_key=pull_key, sport_key=sport)
-        print(f"[ok] dual-write: pull #{pull_id}, {n:,} observations "
-              f"(key {pull_key})", file=sys.stderr)
-        return n, _db_alarm("clear", f"The dual-write succeeded again: pull "
-                                     f"#{pull_id}, {n:,} observations.")
-    except Exception as e:                      # noqa: BLE001 - deliberate
-        print(f"::warning::dual-write to Postgres FAILED "
-              f"({type(e).__name__}: {e}) — the JSONL ledger is unaffected and "
-              f"remains authoritative")
-        print(f"[warn] dual-write failed: {type(e).__name__}: {e}", file=sys.stderr)
+            return False, _ledger_failure(
+                rows, pull_key, spill_dir,
+                "DATABASE_URL is not in this step's environment")
+        print(f"[warn] no DATABASE_URL — {len(rows):,} ledger rows NOT recorded",
+              file=sys.stderr)
+        return True, None
+
+    attempts = len(DB_RETRY_DELAYS) + 1
+    for attempt in range(1, attempts + 1):
+        conn = None
         try:
-            if conn:
-                conn.rollback()
-        except Exception:                       # noqa: BLE001
-            pass
-        return 0, _db_alarm(
-            "firing",
-            f"The Postgres dual-write failed on pull `{pull_key}`:\n\n"
-            f"```\n{type(e).__name__}: {e}\n```\n\n"
-            f"**No data is lost.** `data/history.jsonl` is still authoritative "
-            f"during the dual-write period and this pull's rows are in it; the "
-            f"migration and the next successful write are both idempotent, so "
-            f"the gap backfills itself.\n\n"
-            f"Check: is the Neon project suspended or over its limits, is "
-            f"`DATABASE_URL` still valid, and is it still the DIRECT (non-pooled) "
-            f"URL?\n\nThis issue closes itself on the next successful write.")
-    finally:
-        try:
-            if conn:
-                conn.close()
-        except Exception:                       # noqa: BLE001
-            pass
+            conn = db.connect()
+            pull_id, n = db.Writer(conn).write_pull(rows, pull_key=pull_key,
+                                                    sport_key=sport)
+            print(f"[ok] ledger: pull #{pull_id}, {n:,} observations "
+                  f"(key {pull_key})", file=sys.stderr)
+            return True, None
+        # SystemExit too: db.connect() exits when psycopg is not installed, which
+        # would skip saving the rows.
+        except (Exception, SystemExit) as e:    # noqa: BLE001 - deliberate
+            why = f"{type(e).__name__}: {e}"
+            print(f"[warn] ledger write attempt {attempt}/{attempts}: {why}",
+                  file=sys.stderr)
+        finally:
+            try:
+                if conn:
+                    conn.close()                # rolls back anything uncommitted
+            except Exception:                   # noqa: BLE001
+                pass
+        if attempt < attempts:
+            time.sleep(DB_RETRY_DELAYS[attempt - 1])
+    return False, _ledger_failure(rows, pull_key, spill_dir, why)
 
 
 def read_last_pull(out_path):
@@ -522,7 +524,7 @@ class Usage:
 # --------------------------------------------------------------------------- #
 #
 # Pinnacle is the BENCHMARK book: it alone drives data/nfl.json and everything
-# downstream of it. The rest are logged to data/history.jsonl only, for closing-
+# downstream of it. The rest are logged to the Postgres ledger only, for closing-
 # line value against the books Brady actually bets.
 #
 # Billing, quoted from the v4 docs: "Every group of 10 bookmakers is the
@@ -765,24 +767,15 @@ ADAPTERS = {
 
 
 # --------------------------------------------------------------------------- #
-# append-only history log
+# ledger rows
 # --------------------------------------------------------------------------- #
 #
-# data/history.jsonl is the ledger: one JSON object per line, per book x game x
-# market x outcome, written from the RAW response before normalize() or
-# merge_forward() touch anything. Every pull appends; nothing is ever rewritten,
-# deduped or sorted in place. Repeat rows with no movement are data — they prove
-# the line held. Downstream readers dedupe on (book, game_id, market, outcome,
-# last_update) if they want distinct quotes.
+# One row per book x game x market x outcome, built from the RAW response before
+# normalize() or merge_forward() touch anything, and written to Postgres. Every
+# pull records every row; repeats with no movement are data — they prove the line
+# held.
 #
 # This is an all-books record. nfl.json stays Pinnacle-only; see LOGGED_BOOKS.
-
-HISTORY_FIELDS = ("fetched_at", "last_update", "game_id", "commence_time",
-                  "home", "away", "book", "market", "outcome", "price",
-                  "point", "source", "writer")
-# Present only when true, so absence means "an ordinary sportsbook".
-HISTORY_OPTIONAL_FIELDS = ("exchange",)
-
 
 def history_rows(raw, fetched_at, source="live", writer="manual"):
     """Flatten a raw The Odds API odds response into ledger rows.
@@ -830,41 +823,6 @@ def history_rows(raw, fetched_at, source="live", writer="manual"):
     return rows
 
 
-def append_history(path, rows):
-    """Append rows to the ledger. Returns the count written.
-
-    Append mode only — never read-modify-write, so a crash mid-write can cost at
-    most one partial line rather than the whole ledger.
-    """
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a") as f:
-        for r in rows:
-            f.write(json.dumps(r) + "\n")
-    return len(rows)
-
-
-def log_history_safely(path, raw, fetched_at, writer="manual"):
-    """Append to the ledger, loudly, and never let it take the run down.
-
-    The ledger is valuable but nfl.json is the product. Any failure here is
-    reported and swallowed so the pull still writes its file — we already paid
-    the credits for this response.
-    """
-    try:
-        rows = history_rows(raw, fetched_at, writer=writer)
-        n = append_history(path, rows)
-        books = sorted({r["book"] for r in rows})
-        print(f"[ok] history += {n} rows -> {path}  ({len(books)} books: "
-              f"{', '.join(books)})", file=sys.stderr)
-        return n
-    except Exception as e:                       # noqa: BLE001 - deliberate
-        print(f"[warn] history append FAILED ({type(e).__name__}: {e}) — "
-              f"continuing; nfl.json is unaffected and this pull's rows are lost",
-              file=sys.stderr)
-        return 0
-
-
 # --------------------------------------------------------------------------- #
 # coverage alarm
 # --------------------------------------------------------------------------- #
@@ -883,54 +841,27 @@ def log_history_safely(path, raw, fetched_at, writer="manual"):
 COVERAGE_BASELINE_PULLS = 20
 COVERAGE_FLOOR = 0.50
 COVERAGE_USUALLY = 0.80
-_TAIL_BYTES = 8 * 1024 * 1024
 
 
-def _tail_rows(path, max_bytes=_TAIL_BYTES):
-    """Parse the last chunk of a JSONL ledger. Bounded, so it stays cheap as the
-    file grows across a season."""
-    p = Path(path)
-    if not p.exists():
-        return []
-    size = p.stat().st_size
-    with open(p, "rb") as f:
-        if size > max_bytes:
-            f.seek(size - max_bytes)
-            f.readline()            # discard the partial first line
-        raw = f.read().decode("utf-8", "replace")
-    rows = []
-    for line in raw.splitlines():
-        try:
-            rows.append(json.loads(line))
-        except ValueError:
-            continue
-    return rows
-
-
-def coverage_baselines(history_path, pulls=COVERAGE_BASELINE_PULLS):
-    """{book: median coverage fraction} over the most recent `pulls` pulls."""
-    rows = [r for r in _tail_rows(history_path) if r.get("source") == "live"]
-    by_pull = {}
-    for r in rows:
-        by_pull.setdefault(r.get("fetched_at"), []).append(r)
-    recent = [by_pull[k] for k in sorted(by_pull)[-pulls:]]
+def coverage_baselines(sport="americanfootball_nfl", pulls=COVERAGE_BASELINE_PULLS):
+    """({book: median coverage fraction}, pulls seen) over the most recent pulls."""
+    from scripts import db
+    conn = db.connect()
+    if conn is None:
+        return {}, 0
+    try:
+        by_pull = db.recent_coverage(conn, sport, pulls)
+    finally:
+        conn.close()
     per_book = {}
-    for batch in recent:
-        games = {r.get("game_id") for r in batch}
-        if not games:
-            continue
-        for book in {r.get("book") for r in batch}:
-            covered = len({r.get("game_id") for r in batch if r.get("book") == book})
-            per_book.setdefault(book, []).append(covered / len(games))
-    out = {}
-    for book, vals in per_book.items():
-        vals.sort()
-        mid = len(vals) // 2
-        out[book] = vals[mid] if len(vals) % 2 else (vals[mid - 1] + vals[mid]) / 2
-    return out, len(recent)
+    for books in by_pull.values():
+        games = set().union(*books.values())
+        for book, covered in books.items():
+            per_book.setdefault(book, []).append(len(covered) / len(games))
+    return {b: statistics.median(v) for b, v in per_book.items()}, len(by_pull)
 
 
-def coverage_alarm(raw, roster, history_path):
+def coverage_alarm(raw, roster, baselines_from=coverage_baselines):
     """Annotate CI when a book goes missing or drops well below its own norm.
 
     Returns alarm records for scripts/alarm.py. A book at ZERO games is a
@@ -945,12 +876,18 @@ def coverage_alarm(raw, roster, history_path):
         games = {ev.get("id") for ev in raw or []}
         if not games:
             print("::warning::coverage: the response contained no games at all")
-            return
+            return records
         seen = {}
         for ev in raw or []:
             for bk in ev.get("bookmakers") or []:
                 seen.setdefault(bk.get("key"), set()).add(ev.get("id"))
-        baselines, n_pulls = coverage_baselines(history_path)
+        # Baselines are a refinement: a book at ZERO must still page without them.
+        try:
+            baselines, n_pulls = baselines_from()
+        except (Exception, SystemExit) as e:    # noqa: BLE001 - deliberate
+            print(f"[warn] no coverage baselines ({type(e).__name__}: {e})",
+                  file=sys.stderr)
+            baselines, n_pulls = {}, 0
 
         lines = []
         for book in roster:
@@ -1145,26 +1082,22 @@ def main():
                          "into GitHub issues")
     ap.add_argument("--pull-key", default=None,
                     help="override this pull's identity in Postgres. The default, "
-                         "'<writer>:<fetched_at>', is what the JSONL migration "
+                         "'<writer>:<fetched_at>', is what db_ingest.py "
                          "derives too, so whichever writes second is a no-op. "
                          "Do NOT make this run-scoped: that would let the same "
                          "pull be stored twice under different names.")
     ap.add_argument("--no-db", action="store_true",
-                    help="skip the Postgres dual-write even if DATABASE_URL is set")
+                    help="do not record this pull in the ledger")
     ap.add_argument("--require-db", action="store_true",
-                    help="treat a missing DATABASE_URL as a fault and raise "
-                         "alarm:db-write, instead of skipping quietly. The "
-                         "pulling workflows pass this: for them, an absent "
-                         "secret is a misconfiguration, not a local run.")
+                    help="treat a missing DATABASE_URL as a failed ledger write "
+                         "instead of a local run without a database")
+    ap.add_argument("--spill-dir", default="unwritten",
+                    help="where rows go when Postgres does not take them, for "
+                         "scripts/db_ingest.py (default: unwritten/)")
     ap.add_argument("--writer", default="manual",
-                    help="who is pulling: recorded on every history row and in "
+                    help="who is pulling: recorded on every ledger row and in "
                          "_meta.last_pull[writer], which the close gate's "
                          "dead-man's switch reads (default: manual)")
-    ap.add_argument("--no-history", action="store_true",
-                    help="skip the append to the history ledger (see --history)")
-    ap.add_argument("--history", default=None,
-                    help="ledger path (default: history.jsonl beside --out, or "
-                         "data/history.jsonl when writing to stdout)")
     ap.add_argument("--benchmark-book", default=None,
                     help=f"the one book that drives --out and everything "
                          f"downstream (default: {BENCHMARK_BOOK}). The other "
@@ -1214,31 +1147,26 @@ def main():
     pulled_at = _now_iso()
 
     # Ledger first: straight off the raw response, before normalize() collapses
-    # it to one book and before merge_forward() carries anything over. Wrapped so
-    # it can never cost us the pull we just paid for.
-    if not args.no_history and args.source == "theoddsapi":
-        if args.history:
-            hist_path = Path(args.history)
-        elif args.out:
-            hist_path = Path(args.out).parent / "history.jsonl"
-        else:
-            hist_path = Path("data/history.jsonl")
-        log_history_safely(hist_path, raw, pulled_at, writer=args.writer)
-        cov_alarms = coverage_alarm(raw, adapter.books, hist_path)
-        # Dual-write AFTER the JSONL append, so the authoritative side lands
-        # first and a database problem can never cost us the rows. Its alarm
-        # record joins the coverage ones, so the workflow's existing router step
-        # delivers it without a second step.
+    # it to one book and before merge_forward() carries anything over. A failure
+    # is held until nfl.json is written — we already paid for this response.
+    ledger_ok = True
+    if args.source == "theoddsapi":
+        sport_key = SPORT_KEYS[args.sport][0]
+        db_alarm = None
         if not args.no_db:
-            rows_for_db = history_rows(raw, pulled_at, writer=args.writer)
             from scripts.db import pull_key as _pull_key
-            _, db_alarm = dual_write_safely(
-                rows_for_db,
+            ledger_ok, db_alarm = write_ledger(
+                history_rows(raw, pulled_at, writer=args.writer),
                 pull_key=args.pull_key or _pull_key(args.writer, pulled_at),
-                sport=SPORT_KEYS[args.sport][0],
-                require=args.require_db)
-            if db_alarm:
-                cov_alarms.append(db_alarm)
+                sport=sport_key, require=args.require_db,
+                spill_dir=args.spill_dir)
+        # Don't wait on a database that just failed three times.
+        use_db = ledger_ok and not args.no_db
+        cov_alarms = coverage_alarm(
+            raw, adapter.books,
+            (lambda: coverage_baselines(sport_key)) if use_db else (lambda: ({}, 0)))
+        if db_alarm:
+            cov_alarms.append(db_alarm)
         if args.alarms_out:
             try:
                 Path(args.alarms_out).parent.mkdir(parents=True, exist_ok=True)
@@ -1336,6 +1264,11 @@ def main():
     else:
         print(text)
         set_output("pulled", "true")
+
+    if not ledger_ok:
+        print("[fatal] this pull did not reach Postgres; everything else was "
+              "written", file=sys.stderr)
+        sys.exit(EXIT_LEDGER_FAILED)
 
 
 if __name__ == "__main__":

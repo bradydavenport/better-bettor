@@ -3,8 +3,8 @@
 # there first. Extracted from inline YAML because the snipe poller can commit
 # several times in one job and needed the same logic each time.
 #
-# Not a rebase: only history.jsonl has a merge driver, so rebasing conflicts on
-# nfl.json and sniped.json. reset-plus-replay cannot conflict at all.
+# Not a rebase: that conflicts on nfl.json and sniped.json. reset-plus-replay
+# cannot conflict at all.
 # 3 pushes, 2 replays — no replay after the final attempt.
 set -uo pipefail
 
@@ -25,14 +25,13 @@ for attempt in 1 2 3; do
   fi
   git reset --hard origin/main
   ARGS=()
-  [ -f "$OUT/new_rows.jsonl"  ] && ARGS+=(--rows  "$OUT/new_rows.jsonl")
   [ -f "$OUT/sniped_ids.json" ] && ARGS+=(--ids   "$OUT/sniped_ids.json")
   [ -f "$OUT/nfl.json"        ] && ARGS+=(--nfl   "$OUT/nfl.json")
   [ -f "$OUT/usage.json"      ] && ARGS+=(--usage "$OUT/usage.json")
   if [ ${#ARGS[@]} -gt 0 ]; then
     python3 scripts/replay_outputs.py "${ARGS[@]}"
   fi
-  git add data/nfl.json data/usage.json data/history.jsonl data/sniped.json 2>/dev/null || true
+  git add data/nfl.json data/usage.json data/sniped.json 2>/dev/null || true
   if git diff --cached --quiet; then
     echo "nothing left to commit after replay"
     exit 0

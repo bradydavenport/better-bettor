@@ -5,8 +5,7 @@ test_replay.py — replaying one run's outputs onto a moved origin.
 
 The rule that matters: `nfl.json` and `usage.json` are NEWEST-WINS, not
 ours-wins. A slow run replaying onto a newer origin must not roll the file back —
-while its append-only outputs (ledger rows, sniped ids) still have to land,
-because those are observations nothing supersedes.
+while its sniped ids still have to land, because nothing supersedes those.
 """
 
 import json
@@ -18,63 +17,7 @@ from scripts.replay_outputs import (
     _merge_last_pull,
     replay_ids,
     replay_newest,
-    replay_rows,
 )
-
-
-def row(fetched_at, writer, book="draftkings", gid="g1"):
-    return json.dumps({"fetched_at": fetched_at, "last_update": "x",
-                       "game_id": gid, "commence_time": "c", "home": "H",
-                       "away": "A", "book": book, "market": "h2h",
-                       "outcome": "A", "price": -110, "point": None,
-                       "source": "live", "writer": writer})
-
-
-class TestRows(unittest.TestCase):
-
-    def test_rows_are_appended_to_what_is_already_there(self):
-        with tempfile.TemporaryDirectory() as td:
-            dest = Path(td) / "history.jsonl"
-            dest.write_text(row("2026-09-28T09:00:00Z", "pull-lines") + "\n")
-            ours = Path(td) / "new.jsonl"
-            ours.write_text(row("2026-09-28T10:00:00Z", "snipe-closes") + "\n")
-            n, _ = replay_rows(ours, dest)
-            self.assertEqual(n, 1)
-            lines = dest.read_text().splitlines()
-            self.assertEqual(len(lines), 2)
-            writers = {json.loads(l)["writer"] for l in lines}
-            self.assertEqual(writers, {"pull-lines", "snipe-closes"})
-
-    def test_already_present_batch_is_not_duplicated(self):
-        """The push landed but reported failure."""
-        with tempfile.TemporaryDirectory() as td:
-            dest = Path(td) / "history.jsonl"
-            mine = row("2026-09-28T10:00:00Z", "snipe-closes")
-            dest.write_text(mine + "\n")
-            ours = Path(td) / "new.jsonl"
-            ours.write_text(mine + "\n")
-            n, msg = replay_rows(ours, dest)
-            self.assertEqual(n, 0)
-            self.assertEqual(len(dest.read_text().splitlines()), 1)
-
-    def test_same_timestamp_different_writer_is_NOT_a_duplicate(self):
-        """Two writers can pull in the same second; fetched_at alone is not identity."""
-        with tempfile.TemporaryDirectory() as td:
-            dest = Path(td) / "history.jsonl"
-            dest.write_text(row("2026-09-28T10:00:00Z", "pull-lines") + "\n")
-            ours = Path(td) / "new.jsonl"
-            ours.write_text(row("2026-09-28T10:00:00Z", "snipe-closes") + "\n")
-            n, _ = replay_rows(ours, dest)
-            self.assertEqual(n, 1, "a different writer must still be appended")
-            self.assertEqual(len(dest.read_text().splitlines()), 2)
-
-    def test_missing_destination_is_created(self):
-        with tempfile.TemporaryDirectory() as td:
-            dest = Path(td) / "sub" / "history.jsonl"
-            ours = Path(td) / "new.jsonl"
-            ours.write_text(row("t", "w") + "\n")
-            n, _ = replay_rows(ours, dest)
-            self.assertEqual(n, 1)
 
 
 class TestNewestWins(unittest.TestCase):
@@ -175,6 +118,23 @@ class TestIds(unittest.TestCase):
             ours.write_text(json.dumps({"g1": {"sniped_at": "t"}}))
             added, _ = replay_ids(ours, dest)
             self.assertEqual(added, 1)
+
+
+class TestInFlightJobs(unittest.TestCase):
+
+    def test_a_job_from_before_the_cutover_can_still_replay(self):
+        """It passes --rows; an argparse error there would lose its sniped ids."""
+        import subprocess
+        import sys
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "ids.json").write_text(json.dumps({"g1": {"sniped_at": "t"}}))
+            r = subprocess.run(
+                [sys.executable, "scripts/replay_outputs.py", "--rows", "gone.jsonl",
+                 "--ids", f"{td}/ids.json", "--data-dir", td],
+                capture_output=True, text=True, cwd=Path(__file__).parent)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("g1", (Path(td) / "sniped.json").read_text())
+            self.assertFalse((Path(td) / "history.jsonl").exists())
 
 
 if __name__ == "__main__":
