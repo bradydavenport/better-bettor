@@ -1,8 +1,10 @@
 """
 PreToolUse hook: let the reviewer agent read, and nothing else. Exit 2 blocks.
 
-Shell commands go through an allowlist, and `.env` is off limits. It fails closed: anything unrecognised, including an error in here, is blocked. Claude Code
-treats any other non-zero exit as "carry on", so reviewer.md runs this with `|| exit 2` to cover the script not starting at all.
+Shell commands go through an allowlist, and `.env` is off limits. It fails closed:
+anything unrecognised, including an error in here, is blocked. Claude Code treats
+any other non-zero exit as "carry on", so reviewer.md runs this with `|| exit 2` to
+cover the script not starting at all.
 
 This stops slips, not a determined attacker.
 """
@@ -72,11 +74,12 @@ def why_blocked(command):
 
 
 def check(call):
-    args = call["tool_input"]
-    if call["tool_name"] == "Bash":
+    tool, args = call["tool_name"], call["tool_input"]
+    if tool == "Bash":
         return why_blocked(args["command"])
-    where = [args.get(k) or "" for k in ("file_path", "path", "glob")]
-    if any(ENV_FILE.search(w) for w in where):
+    if tool != "Read":
+        return f"{tool} is not a tool the reviewer may use"
+    if ENV_FILE.search(args["file_path"]):
         return ".env holds live credentials"
     return None
 

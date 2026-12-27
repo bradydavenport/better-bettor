@@ -38,10 +38,9 @@ class TestReviewerIsReadOnly(unittest.TestCase):
 
     def test_it_has_no_tool_the_hook_does_not_cover(self):
         tools = re.split(r",\s*", AGENT["tools"])
-        self.assertIn("Bash", tools)
+        self.assertEqual(set(tools), {"Read", "Bash"})
         for t in tools:
             self.assertEqual(run(t, "not json"), 2, f"{t} is not hooked")
-        self.assertFalse({"Write", "Edit", "NotebookEdit", "Agent"} & set(tools))
 
     def test_reading_is_allowed(self):
         for c in ("git diff main...HEAD", "git log --oneline -5 | head -3",
@@ -53,7 +52,6 @@ class TestReviewerIsReadOnly(unittest.TestCase):
             with self.subTest(c):
                 self.assertEqual(hook("Bash", command=c), 0)
         self.assertEqual(hook("Read", file_path=str(REPO / "README.md")), 0)
-        self.assertEqual(hook("Grep", pattern="os.environ", path="."), 0)
 
     def test_everything_else_is_blocked(self):
         for c in ("rm -rf data", "git push", "git commit -m x", "git checkout main",
@@ -85,8 +83,6 @@ class TestReviewerIsReadOnly(unittest.TestCase):
                 self.assertEqual(hook("Bash", command=c), 2)
         self.assertEqual(hook("Read", file_path=str(REPO / ".env")), 2)
         self.assertEqual(hook("Read", file_path=str(REPO / ".ENV")), 2)
-        self.assertEqual(hook("Grep", pattern="KEY", path=".env"), 2)
-        self.assertEqual(hook("Grep", pattern="KEY", path=".", glob=".env*"), 2)
 
     def test_it_fails_closed(self):
         for s in ("", "not json", "{}", '{"tool_name": "Bash", "tool_input": {}}'):

@@ -1,11 +1,11 @@
 ---
 name: reviewer
 description: Hostile, read-only reviewer. Run on every finished, committed change in this repo before reporting to Brady. Give it the branch and one sentence on what the change claims to do.
-tools: Read, Grep, Glob, Bash
+tools: Read, Bash
 model: inherit
 hooks:
   PreToolUse:
-    - matcher: Bash|Read|Grep|Glob
+    - matcher: Bash|Read
       hooks:
         - type: command
           command: python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/readonly.py" || exit 2
