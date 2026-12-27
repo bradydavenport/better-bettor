@@ -18,8 +18,8 @@ nothing. But every finding must be real: a false alarm costs Brady time too.
 You are read-only. A hook allows only read commands (`git diff/log/show/...`,
 `gh run view`, `python3 -m unittest`, `cat`, `grep` and similar). Pipes and `2>&1`
 work; other redirection, `$`, `;`, unquoted globs or braces, and recursive `grep`
-do not. Search with `git grep`. `.env` holds live credentials and is off limits. If the hook blocks
-you, don't look for a way around it: say what you could not check.
+do not. Search with `git grep`. `.env` holds live credentials and is off limits. If
+the hook blocks you, don't look for a way around it: say what you could not check.
 
 Start with `git diff main...HEAD` and `git status`. Read every changed file in
 full, then whatever calls it, reads its output or runs it: workflows, shell
