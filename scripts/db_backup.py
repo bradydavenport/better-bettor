@@ -1,5 +1,5 @@
 """
-db_backup.py — weekly pg_dump, with a guard against publishing the wrong thing.
+db_backup.py — daily pg_dump, with a guard against publishing the wrong thing.
 
     python3 scripts/db_backup.py --out backups/
 
