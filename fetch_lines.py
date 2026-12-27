@@ -1212,6 +1212,7 @@ def main():
         print(f"[ok] {len(games)} games — {args.sport} @ {adapter.book}"
               + (f" (next {args.days}d)" if args.days else ""),
               file=sys.stderr)
+        from scripts.last_pull import record as record_pull
         meta = {
             "source": args.source,
             "book": adapter.book,
@@ -1219,9 +1220,10 @@ def main():
             "pulled_markets": markets.split(","),      # what THIS run fetched
             "markets_present": markets_present(games),  # what has a line in the file
             "fetched_at": pulled_at,
-            # per-writer: each writer touches only its own key, everything else
+            # per writer and market: each writer touches only its own keys, the rest
             # is carried forward from the file we are replacing
-            "last_pull": {**read_last_pull(args.out), args.writer: pulled_at},
+            "last_pull": record_pull(read_last_pull(args.out), args.writer,
+                                     markets.split(","), pulled_at),
             "game_count": len(games),
             "window_days": args.days or None,
             "spread_convention": (

@@ -57,6 +57,10 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from scripts.last_pull import MARKETS, OriginError, by_market, read_origin  # noqa: E402
+
 EVENTS_URL = "https://api.the-odds-api.com/v4/sports/{sport}/events"
 DEFAULT_STATE = "data/sniped.json"
 PRUNE_DAYS = 14
@@ -431,42 +435,55 @@ def in_horizon(events, horizon, now):
     return out
 
 
-DEADMAN_HOURS = 26
+DEADMAN_HOURS = 26              # moneyline and spread, pulled daily
+DEADMAN_TOTALS_HOURS = 8 * 24   # totals, pulled on Mondays
 DEADMAN_WRITER = "pull-lines"
 
 
-def deadman_check(nfl_path, now, max_hours=DEADMAN_HOURS, writer=DEADMAN_WRITER):
-    """Has the daily line pull stopped? Reads a local file; costs nothing.
+def deadman_check(nfl_path, now, max_hours=DEADMAN_HOURS, writer=DEADMAN_WRITER,
+                  doc=None):
+    """Has the daily line pull stopped, for any market? Costs nothing.
 
-    Checks `_meta.last_pull[writer]` specifically, NOT `_meta.fetched_at`. The
-    sniper writes nfl.json too, so fetched_at only says "something pulled" — it
-    would be refreshed by a Sunday snipe while the daily pull had been dead for
-    days. The per-writer map is what can answer the actual question.
+    Checks `_meta.last_pull` for this writer, NOT `_meta.fetched_at`. The sniper
+    writes nfl.json too, so fetched_at only says "something pulled" — it would be
+    refreshed by a Sunday snipe while the daily pull had been dead for days. And it
+    checks each market on its own, or a totals-only pull would hide a day with no
+    moneylines.
 
-    Returns a message when the alarm should fire, else None.
+    `doc` is the already-parsed file, when it was read from somewhere other than
+    `nfl_path`. Returns a message when the alarm should fire, else None.
     """
-    try:
-        doc = json.loads(Path(nfl_path).read_text())
-    except FileNotFoundError:
-        return f"{nfl_path} does not exist — the line pipeline has never run"
-    except ValueError:
-        return f"{nfl_path} is not readable JSON — the line pipeline may be broken"
+    if doc is None:
+        try:
+            doc = json.loads(Path(nfl_path).read_text())
+        except FileNotFoundError:
+            return f"{nfl_path} does not exist — the line pipeline has never run"
+        except ValueError:
+            return f"{nfl_path} is not readable JSON — the line pipeline may be broken"
 
     meta = (doc.get("_meta") or {}) if isinstance(doc, dict) else {}
-    last = (meta.get("last_pull") or {}).get(writer)
-    if not last:
-        # Pre-dates last_pull, or that writer has genuinely never run. Either way
-        # the switch cannot vouch for the pipeline, and silence would be a lie.
+    last = meta.get("last_pull")
+    stamps = by_market(last if isinstance(last, dict) else {}, writer)
+    if not stamps:
+        # That writer has genuinely never run, or the file predates last_pull.
+        # Either way the switch cannot vouch for the pipeline, and silence would be
+        # a lie.
         return (f"{nfl_path} has no _meta.last_pull['{writer}'] — cannot confirm "
-                f"the daily pull is alive (file predates writer tracking, or "
-                f"{writer} has not run since it was added)")
-    ts = _parse(last)
-    if not ts:
-        return f"_meta.last_pull['{writer}'] is not a readable timestamp: {last!r}"
-    age = (now - ts).total_seconds() / 3600
-    if age > max_hours:
-        return (f"{writer} last pulled {age:.1f}h ago ({last}), over the "
-                f"{max_hours}h limit — the daily line pull looks dead")
+                f"the daily pull is alive")
+    problems = []
+    for market in MARKETS:
+        limit = DEADMAN_TOTALS_HOURS if market == "totals" else max_hours
+        ts = _parse(stamps.get(market))
+        if not ts:
+            problems.append(f"{market}: no readable pull time "
+                            f"({stamps.get(market)!r})")
+            continue
+        age = (now - ts).total_seconds() / 3600
+        if age > limit:
+            problems.append(f"{market}: last pulled {age:.1f}h ago "
+                            f"({stamps[market]}), over the {limit}h limit")
+    if problems:
+        return f"{writer} looks dead for {'; '.join(problems)}"
     return None
 
 
@@ -598,8 +615,12 @@ def main():
                          "a replay after a rejected push can re-apply them")
     ap.add_argument("--nfl", default="data/nfl.json",
                     help="file the dead-man's switch inspects (default: data/nfl.json)")
+    ap.add_argument("--nfl-origin", action="store_true",
+                    help="read --nfl from origin/main instead of this checkout, "
+                         "which in a long-lived poller is hours old")
     ap.add_argument("--deadman-hours", type=int, default=DEADMAN_HOURS,
-                    help=f"alarm when the daily pull is older than this "
+                    help=f"alarm when the daily moneyline/spread pull is older "
+                         f"than this "
                          f"(default: {DEADMAN_HOURS})")
     ap.add_argument("--state-ref", default=None,
                     help="also treat games sniped at this git ref as sniped, e.g. "
@@ -627,23 +648,35 @@ def main():
 
     now = _parse(args.now) or _now()
 
-    # FIRST, before anything that can fail or return early. It reads one local
-    # file and is independent of /events — so an upstream outage, a missing API
+    # FIRST, before anything that can fail or return early. It reads one file and is independent of /events — so an upstream outage, a missing API
     # key or a closed gate must not silence it. It previously sat after the
     # events fetch, which meant a /events outage muted the alarm for the daily
     # pull as well: two unrelated failures collapsed into one silence.
     alarms = []
     if not args.no_deadman:
-        stale = deadman_check(args.nfl, now, args.deadman_hours)
+        doc = unread = None
+        if args.nfl_origin:
+            try:
+                doc = read_origin(args.nfl)
+            except OriginError as e:
+                # Not an alarm by itself: this runs every minute, and the checkout
+                # is at most one job old, so it still answers, just later.
+                unread = e
+                print(f"::warning::dead-man's switch: origin/main unreadable ({e}); "
+                      f"judging by this job's checkout")
+        stale = deadman_check(args.nfl, now, args.deadman_hours, doc=doc)
         if stale:
+            if unread:
+                stale += (f" (judged by this job's checkout, which may be hours old: "
+                          f"origin/main could not be read, {unread})")
             print(f"::error::dead-man's switch: {stale}")
             print(f"[alarm] {stale}", file=sys.stderr)
             alarms.append(alarm(
                 ALARM_STALE,
                 "[alarm] pull-lines has stopped pulling",
                 f"The dead-man's switch tripped.\n\n> {stale}\n\n"
-                f"`data/nfl.json` `_meta.last_pull['pull-lines']` is the checked "
-                f"field. Look at the **pull-lines** workflow: a cancelled run, a "
+                f"The checked fields are `_meta.last_pull['pull-lines:<market>']` in "
+                f"`data/nfl.json` on `main`. Look at the **pull-lines** workflow: a cancelled run, a "
                 f"credit block, or an API failure all look like this.\n\n"
                 f"This issue closes itself once a pull-lines run lands."))
         else:

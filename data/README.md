@@ -117,14 +117,26 @@ Their fields, which are also the shape of an `unwritten/` file:
 
 ### `nfl.json._meta.last_pull`
 
-A per-writer map, `{"pull-lines": ts, "snipe-closes": ts}`, carried forward on
-every write — each writer touches only its own key. The close gate's dead-man's
-switch reads `last_pull["pull-lines"]` and raises a CI `::error::` past 26h.
+Who last pulled what, carried forward on every write:
 
-It has to be a map. `_meta.fetched_at` — or a single `writer` field — records
-only whoever wrote last, so a Sunday snipe would refresh it while the daily pull
-had been dead for days. The map is the only shape that can answer "when did
-*pull-lines* last run".
+```json
+{"pull-lines": ts, "pull-lines:h2h": ts, "pull-lines:spreads": ts, "pull-lines:totals": ts, "snipe-closes": ts, ...}
+```
+
+`<writer>` is that writer's last pull of anything, `<writer>:<market>` its last pull
+of that market. Each writer touches only its own keys. Two things read it, both from
+`origin/main` rather than a checkout that may be hours old:
+
+- **The backup guard** (`scripts/plan_pull.py`). The backup cron skips only if every
+  market it was due to pull has been pulled since it was due. Dispatched runs, the
+  doorbell included, never skip.
+- **The dead-man's switch** (`scripts/close_gate.py`). Opens
+  `alarm:pull-lines-stale` when moneyline or spread is over 26 hours old, or totals
+  over 8 days.
+
+It has to be per writer: `_meta.fetched_at` records only whoever wrote last, so a
+Sunday snipe would refresh it while the daily pull had been dead for days. And per
+market: a totals-only pull would otherwise hide a day with no moneylines.
 
 ## `sniped.json` — closes already captured
 
