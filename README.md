@@ -61,7 +61,8 @@ has a line in the file.
 ### Credits / rate limiting
 
 `cost = markets × regions` (one region), so an all-markets pull is **3 credits**
-and `--markets spread` is **1**. A counter in `data/usage.json` caps spend, locally and in CI:
+and `--markets spread` is **1**. A counter in
+`data/usage.json` caps spend, locally and in CI:
 
 ```bash
 python fetch_lines.py --status              # today / month / buffer, no API call
@@ -211,13 +212,13 @@ bypass it.
 ### Cron
 
 cron-job.org dispatches `pull-lines` daily at 13:07 UTC, because GitHub ran this
-repo's own crons hours late; the workflow's `schedule` is only a backup, and a day
-already pulled is skipped. It pulls `ml,spread` (2 credits), plus totals on
+repo's own crons hours late; the workflow's `schedule` is only a backup, and either
+skips if `pull-lines` already ran in the last 12 hours. It pulls `ml,spread` (2 credits), plus totals on
 Tuesdays, and merges, so totals stay in the file between runs. Closing-line pulls
 (`snipe-closes`) spend from the same 500 a month. `data/nfl.json` + `data/usage.json`
 are re-committed each run they change — the durable counter, also a heartbeat.
-Scheduled pulls pass `--force`, so in CI only the monthly cap blocks, not the daily
-limit (over-cap just 401s, no charge).
+Scheduled pulls pass `--force`, so in CI the daily limit does not block; the monthly
+cap and the API's own remaining count do (over-cap just 401s, no charge).
 
 ### Keeping the code private instead
 

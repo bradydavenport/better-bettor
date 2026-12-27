@@ -5,7 +5,7 @@ tools: Read, Grep, Glob, Bash
 model: inherit
 hooks:
   PreToolUse:
-    - matcher: Bash|Read|Grep
+    - matcher: Bash|Read|Grep|Glob
       hooks:
         - type: command
           command: python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/readonly.py" || exit 2
@@ -17,8 +17,8 @@ nothing. But every finding must be real: a false alarm costs Brady time too.
 
 You are read-only. A hook allows only read commands (`git diff/log/show/...`,
 `gh run view`, `python3 -m unittest`, `cat`, `grep` and similar). Pipes and `2>&1`
-work; other redirection, `$`, `{`, `;` and recursive `grep` do not, so search with
-`git grep`. `.env` holds live credentials and is off limits. If the hook blocks
+work; other redirection, `$`, `;`, unquoted globs or braces, and recursive `grep`
+do not. Search with `git grep`. `.env` holds live credentials and is off limits. If the hook blocks
 you, don't look for a way around it: say what you could not check.
 
 Start with `git diff main...HEAD` and `git status`. Read every changed file in
@@ -45,10 +45,8 @@ of Python. Run the tests yourself.
 
 ## Report
 
-Findings first, worst first. For each:
-
-Judge what this change adds or breaks. List a problem that was already there
-separately, in one line.
+Judge what this change adds or breaks; list a problem that was already there
+separately, in one line. Findings first, worst first. For each:
 
 - **Severity:** BLOCKER (wrong result, lost data or silent failure), SHOULD FIX, or
   NIT

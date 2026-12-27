@@ -1,10 +1,8 @@
 """
 PreToolUse hook: let the reviewer agent read, and nothing else. Exit 2 blocks.
 
-Shell commands go through an allowlist, and `.env` is off limits to every tool.
-It fails closed: anything unrecognised, including an error in here, is blocked.
-Claude Code treats any other non-zero exit as "carry on", so reviewer.md runs this
-with `|| exit 2` to cover the script not starting at all.
+Shell commands go through an allowlist, and `.env` is off limits. It fails closed: anything unrecognised, including an error in here, is blocked. Claude Code
+treats any other non-zero exit as "carry on", so reviewer.md runs this with `|| exit 2` to cover the script not starting at all.
 
 This stops slips, not a determined attacker.
 """
@@ -14,7 +12,7 @@ import re
 import shlex
 import sys
 
-READERS = {"cat", "head", "tail", "wc", "grep", "ls", "cut", "jq", "diff", "shasum"}
+READERS = {"cat", "head", "tail", "wc", "grep", "ls", "cut", "jq", "shasum"}
 SUBCOMMANDS = {
     "git": {("grep",), ("diff",), ("log",), ("show",), ("status",), ("blame",), ("ls-files",),
             ("ls-tree",), ("rev-parse",), ("merge-base",), ("cat-file",)},
@@ -24,19 +22,23 @@ SUBCOMMANDS = {
     "python3": {("-m", "unittest")},
 }
 # git options that write a file or start a program
-BAD_GIT = re.compile(r"--(output(=|$)|ext-diff|textconv)")
+BAD_GIT = re.compile(r"--(output(=|$)|ext-diff|textconv|no-i)")
 # git grep: -O starts any program, bundled (-nO) or abbreviated (--op); the --no-
 # options (--no-index, --no-exclude-standard) let it read ignored files like .env
 BAD_GIT_GREP = re.compile(r"-[^-]*O|--(o|no-)")
-ENV_FILE = re.compile(r"\.env(?!\.example)\b")
+ENV_FILE = re.compile(r"\.env(?!\.example)\b", re.I)   # macOS ignores case
+QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.""", re.S)
 
 
 def why_blocked(command):
     """None if the command only reads, else the reason it is refused."""
     # Things the shell expands after we have looked: refuse rather than emulate.
-    for bad in ("$", "`", "{", "\n", "\r"):
+    for bad in ("$", "`", "\n", "\r"):
         if bad in command:
             return f"{bad!r} is not allowed"
+    for bad in "{*?[":
+        if bad in QUOTED.sub("", command):
+            return f"unquoted {bad!r} is not allowed"
     lex = shlex.shlex(command, posix=True, punctuation_chars=True)
     lex.whitespace_split = True
     lex.commenters = ""

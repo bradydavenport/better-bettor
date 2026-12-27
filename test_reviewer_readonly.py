@@ -37,14 +37,19 @@ def hook(tool, **tool_input):
 class TestReviewerIsReadOnly(unittest.TestCase):
 
     def test_it_has_no_tool_the_hook_does_not_cover(self):
-        self.assertEqual(set(re.split(r",\s*", AGENT["tools"])),
-                         {"Read", "Grep", "Glob", "Bash"})
+        tools = re.split(r",\s*", AGENT["tools"])
+        self.assertIn("Bash", tools)
+        for t in tools:
+            self.assertEqual(run(t, "not json"), 2, f"{t} is not hooked")
+        self.assertFalse({"Write", "Edit", "NotebookEdit", "Agent"} & set(tools))
 
     def test_reading_is_allowed(self):
         for c in ("git diff main...HEAD", "git log --oneline -5 | head -3",
                   "gh run view 123 --log | grep -E 'ledger|error'",
                   "python3 -m unittest test_db 2>&1 | tail -5", "cat CLAUDE.md",
-                  "cat .env.example", "git grep -n -i cron", "gh secret list", "grep -n -i cron README.md"):
+                  "cat .env.example", "git grep -n -i cron", "gh secret list",
+                  "git grep -E 'pull.*[0-9]{2}'", "git show HEAD~1 -- '*.yml'",
+                  "grep -n -i cron README.md"):
             with self.subTest(c):
                 self.assertEqual(hook("Bash", command=c), 0)
         self.assertEqual(hook("Read", file_path=str(REPO / "README.md")), 0)
@@ -70,13 +75,16 @@ class TestReviewerIsReadOnly(unittest.TestCase):
                 self.assertEqual(hook("Bash", command=c), 2)
 
     def test_credentials_are_off_limits(self):
-        for c in ("cat .env", "cat ./.env", "grep KEY .env", "grep -rn KEY .",
+        for c in ("cat .en?", "cat .e*", "cat .[e]nv", "cat .en'v'", "cat .e\\nv",
+                  "cat 'a'.e*'b'", "cat .ENV", "diff -r . x", "git diff --no-index . x",
+                  "cat .env", "cat ./.env", "grep KEY .env", "grep -rn KEY .",
                   "grep -nR KEY .", "grep --recursive KEY .",
                   "grep --directories=recurse KEY .",
                   "git grep --no-index KEY", "git grep --no-exclude-standard KEY"):
             with self.subTest(c):
                 self.assertEqual(hook("Bash", command=c), 2)
         self.assertEqual(hook("Read", file_path=str(REPO / ".env")), 2)
+        self.assertEqual(hook("Read", file_path=str(REPO / ".ENV")), 2)
         self.assertEqual(hook("Grep", pattern="KEY", path=".env"), 2)
         self.assertEqual(hook("Grep", pattern="KEY", path=".", glob=".env*"), 2)
 

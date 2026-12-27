@@ -12,7 +12,7 @@ the file and nothing else. This README is the human version of that.
 
 | file | what it is | written by | cadence |
 |---|---|---|---|
-| `nfl.json` | betting lines (moneyline / spread / total) per game | `fetch_lines.py` | daily 13:00 UTC + on demand |
+| `nfl.json` | betting lines (moneyline / spread / total) per game | `fetch_lines.py` | daily 13:07 UTC, dispatched by cron-job.org, + every snipe + on demand |
 | `nfl.csv`, `nfl.html` | rendered views of the same | `render.py` | alongside `nfl.json` |
 | `usage.json` | The Odds API credit counter | `fetch_lines.py` | alongside `nfl.json` |
 | `rosters.json` | starting QB + absences per team | `fetch_rosters.py` | Wed + Sat evenings ET |
