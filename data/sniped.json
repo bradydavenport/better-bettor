@@ -1,7 +1,7 @@
 {
   "_meta": {
     "updated_at": "2026-12-27T04:50:55Z",
-    "count": 36,
+    "count": 42,
     "pruned_older_than_days": 14,
     "notes": "game_ids whose closing line has already been captured, so the */15 gate does not pull for them again. Keyed by The Odds API event id. Entries are dropped 14 days after kickoff. Written only after a pull succeeds \u2014 never before, so a failed pull retries.",
     "opener_note": "per-ISO-week record of the next-week line opener, keyed on the SUNDAY's ISO week (Sunday is the last day of an ISO week, so the Monday it fires on is a different week). fire_at is the last Sunday kickoff in America/New_York plus 4h, saved BEFORE those games disappear: /events drops a game once it finishes, so a gate that recomputed at fire time would never fire. triggered_at present = that week is done.",
@@ -187,23 +187,36 @@
       "commence_time": "2026-12-27T01:00:00Z",
       "matchup": "Washington Commanders @ Minnesota Vikings",
       "sniped_at": "2026-12-27T00:16:48Z"
-    }
-  },
-  "missed": {},
-  "opener": {
-    "2026-W52": {
-      "sunday": "2026-12-27",
-      "last_sunday_kickoff": "2026-12-28T01:20:00Z",
-      "fire_at": "2026-12-28T05:20:00Z",
-      "games": 9,
-      "computed_at": "2026-12-25T17:16:49Z"
     },
-    "2026-W53": {
-      "sunday": "2027-01-03",
-      "last_sunday_kickoff": "2027-01-04T01:20:00Z",
-      "fire_at": "2027-01-04T05:20:00Z",
-      "games": 12,
-      "computed_at": "2026-12-27T04:50:55Z"
+    "8fd00347b6d77ce384d83cba814430d7": {
+      "commence_time": "2026-12-27T18:00:00Z",
+      "matchup": "Arizona Cardinals @ New Orleans Saints",
+      "sniped_at": "2026-12-27T17:16:03Z"
+    },
+    "bd13d00f06ad222b0a1b6ea4d0add763": {
+      "commence_time": "2026-12-27T18:00:00Z",
+      "matchup": "Tampa Bay Buccaneers @ Atlanta Falcons",
+      "sniped_at": "2026-12-27T17:16:03Z"
+    },
+    "0f23afce92c2f0af28973c0a7533763e": {
+      "commence_time": "2026-12-27T18:00:00Z",
+      "matchup": "Cleveland Browns @ Baltimore Ravens",
+      "sniped_at": "2026-12-27T17:16:03Z"
+    },
+    "74cb0e112d069cdbda1671ae85531f43": {
+      "commence_time": "2026-12-27T18:00:00Z",
+      "matchup": "Carolina Panthers @ Pittsburgh Steelers",
+      "sniped_at": "2026-12-27T17:16:03Z"
+    },
+    "fe2eb511d4c2da3a8e88b85b4f4e9f7e": {
+      "commence_time": "2026-12-27T18:00:00Z",
+      "matchup": "Los Angeles Chargers @ Miami Dolphins",
+      "sniped_at": "2026-12-27T17:16:03Z"
+    },
+    "669a7b568c2a64f9a136dadb0eda1da8": {
+      "commence_time": "2026-12-27T18:00:00Z",
+      "matchup": "New England Patriots @ New York Jets",
+      "sniped_at": "2026-12-27T17:16:03Z"
     }
   }
 }
