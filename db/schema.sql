@@ -1,6 +1,6 @@
 -- better-bettor odds ledger
 --
--- ODDS DATA ONLY. This database is backed up weekly to GitHub Release assets on
+-- ODDS DATA ONLY. This database is backed up daily to GitHub Release assets on
 -- a PUBLIC repository, so every row here is effectively world-readable. Never
 -- add bets, stakes, bankroll, account identifiers or anything else that would be
 -- harmful in public. scripts/db_backup.py enforces this with a table allowlist

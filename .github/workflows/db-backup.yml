@@ -1,6 +1,7 @@
 name: db-backup
 
-# Weekly pg_dump published as a GitHub Release asset.
+# Daily pg_dump published as a GitHub Release asset. The tag is the ISO week, so
+# each day replaces that week's dump: one release per week, at most a day old.
 #
 # Postgres is the ledger's only live copy, so this is the only safety net. Each
 # dump is restored into a throwaway server and its row counts matched BEFORE it is
@@ -18,7 +19,7 @@ name: db-backup
 
 on:
   schedule:
-    - cron: "20 9 * * 2"        # Tuesday 09:20 UTC, away from the slate
+    - cron: "20 9 * * *"        # daily 09:20 UTC, away from the slate
   workflow_dispatch:
 
 concurrency:
@@ -84,6 +85,20 @@ jobs:
           MANIFEST: ${{ steps.dump.outputs.manifest }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
+            # This REPLACES the week's earlier dump. The ledger only grows, so a
+            # smaller one means rows were lost in Postgres, and it would restore
+            # cleanly and overwrite the good copy. Refuse, and let the alarm fire.
+            OLD=$(basename "$MANIFEST")
+            if gh release view "$TAG" --json assets -q '.assets[].name' | grep -qxF "$OLD"; then
+              gh release download "$TAG" -p "$OLD" -D "$RUNNER_TEMP/published" --clobber
+              SHRUNK=$(jq -rn --slurpfile old "$RUNNER_TEMP/published/$OLD" --slurpfile new "$MANIFEST" \
+                '$old[0].rows | to_entries[] | select(.value > ($new[0].rows[.key] // 0))
+                 | "\(.key) \(.value) -> \($new[0].rows[.key] // 0)"')
+              if [ -n "$SHRUNK" ]; then
+                echo "::error::REFUSING to replace $TAG: the database has FEWER rows than the published dump: $(echo "$SHRUNK" | paste -sd, -). If that was deliberate, delete the release and rerun."
+                exit 1
+              fi
+            fi
             gh release upload "$TAG" "$FILE" "$MANIFEST" --clobber
           else
             gh release create "$TAG" "$FILE" "$MANIFEST" \

@@ -41,7 +41,7 @@ point. It is what closing-line value is computed from.
 | `db/schema.sql` | the schema, idempotent (`IF NOT EXISTS` throughout) |
 | `scripts/db.py` | connection + the single ingestion path |
 | `scripts/db_ingest.py` | loads ledger rows from JSONL and verifies them: recovery after a failed write |
-| `scripts/db_backup.py` | weekly `pg_dump` + row-count manifest → GitHub Release assets |
+| `scripts/db_backup.py` | daily `pg_dump` + row-count manifest → GitHub Release assets |
 | `scripts/db_restore_check.py` | restores a dump into an empty scratch database and matches the counts |
 
 `DATABASE_URL` is the **direct** Neon URL (no `-pooler`). Every use here is on
@@ -73,9 +73,12 @@ It is safe to repeat and verifies every row landed. Then close the issue by hand
 
 ### Backups
 
-`db-backup.yml` dumps weekly, restores the dump into a throwaway server, and
-publishes only if every table's row count matches. A failure opens
-`alarm:db-backup`. To restore: `gunzip -c <file> > x.dump && pg_restore -d <target>
+`db-backup.yml` dumps daily, restores the dump into a throwaway server, and
+publishes only if every table's row count matches. Releases are tagged by ISO week
+(`db-2026-W52`) and each day replaces that week's dump, so there is one release per
+week and the newest is at most about a day old. It refuses to replace a dump with
+one that has fewer rows in any table: the ledger only grows, so that means data was
+lost. Any failure opens `alarm:db-backup`. To restore: `gunzip -c <file> > x.dump && pg_restore -d <target>
 --no-owner x.dump`, with Postgres 18 client tools.
 
 **Backups are public.** The repo is public, so Release dumps are world-readable.
