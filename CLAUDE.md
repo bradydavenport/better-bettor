@@ -22,11 +22,13 @@ Read `data/README.md` before touching the ledger, the snipe gate or an alarm.
 `feat/` and `fix/` branches yourself, without asking, to test workflow changes.
 
 - **Never push `main`.** Merging still waits for Brady to say "merge", and he pushes
-  `main` himself.
+  `main` himself. Dispatch test runs with `--ref <branch>`: `pull-rosters` commits
+  to whatever branch it runs on.
 - **Ask before dispatching any workflow that spends Odds API credits, writes to
-  Postgres, or publishes or replaces a release**, from any branch. Today that is
+  Postgres, or publishes or replaces a release**, from any branch. Re-running one
+  counts, and so does pushing a branch whose triggers would start one. Today that is
   `pull-lines` and `snipe-closes` (credits and Postgres) and `db-backup` (release).
-  Check what a workflow does before dispatching it; this list can go stale.
+  Check what a workflow does before starting it; this list can go stale.
 
 ## Standards
 
