@@ -28,7 +28,8 @@ Read `data/README.md` before touching the ledger, the snipe gate or an alarm.
   `data/history_backfill.jsonl` are frozen; nothing writes to them.
 - **This repo is public**, and so are its logs, artifacts and database dumps. Odds
   data only: never bets, stakes, bankroll or anything personal.
-- **Real pulls spend Odds API credits** (500 a month). Stub the API when testing.
+- **Real pulls spend Odds API credits** (500 a month) and write real rows. Stub the
+  API when testing. Dispatching `pull-lines` is a real pull: ask first.
 
 ## Tests
 
