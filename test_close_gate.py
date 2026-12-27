@@ -14,6 +14,7 @@ perfectly — so both are asserted together throughout.
 """
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -286,8 +287,9 @@ class TestDeadmanReadsOriginMain(unittest.TestCase):
                          "clear")
 
     def test_a_pull_missing_from_origin_still_pages(self):
-        self.assertEqual(self.gate(self.YESTERDAY, self.YESTERDAY, "--nfl-origin")[0],
-                         "firing")
+        state, body = self.gate(self.YESTERDAY, self.YESTERDAY, "--nfl-origin")
+        self.assertEqual(state, "firing")
+        self.assertIn("-f markets=total", body, "a daily run does not clear totals")
 
     def test_unreadable_origin_falls_back_and_says_so(self):
         self.assertEqual(self.gate(self.TODAY, None, "--nfl-origin")[0], "clear",
@@ -297,8 +299,12 @@ class TestDeadmanReadsOriginMain(unittest.TestCase):
         self.assertIn("origin/main could not be read", body)
 
     def test_the_sniper_passes_the_flag(self):
+        import yaml
         wf = Path(__file__).parent / ".github/workflows/snipe-closes.yml"
-        self.assertIn("--nfl-origin", wf.read_text())
+        steps = yaml.safe_load(wf.read_text())["jobs"]["snipe"]["steps"]
+        run = next(s for s in steps if s.get("id") == "snipe")["run"]
+        args = re.search(r"^ *GATE_ARGS=\((.*?)\)$", run, re.S | re.M)[1]
+        self.assertIn("--nfl-origin", args.split())
 
 
 class TestPollable(unittest.TestCase):

@@ -56,9 +56,11 @@ def read_origin(path, attempts=3, delay=2, cwd=None):
         if attempt:
             time.sleep(delay)
         try:
-            for cmd in (["git", "fetch", "-q", "origin", "main"],
+            # --refmap= : fetch without moving origin/main. A snipe rehearsal ends
+            # by diffing against that ref and must not see other runs' commits.
+            for cmd in (["git", "fetch", "-q", "--refmap=", "origin", "main"],
                         ["git", "show", f"FETCH_HEAD:{path}"]):
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=60,
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=20,
                                    cwd=cwd)
                 if r.returncode != 0:
                     raise OriginError(r.stderr.strip()[:200] or "git failed")

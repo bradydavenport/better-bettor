@@ -648,10 +648,11 @@ def main():
 
     now = _parse(args.now) or _now()
 
-    # FIRST, before anything that can fail or return early. It reads one file and is independent of /events — so an upstream outage, a missing API
-    # key or a closed gate must not silence it. It previously sat after the
-    # events fetch, which meant a /events outage muted the alarm for the daily
-    # pull as well: two unrelated failures collapsed into one silence.
+    # FIRST, before anything that can fail or return early. It reads one file and is
+    # independent of /events — so an upstream outage, a missing API key or a closed
+    # gate must not silence it. It previously sat after the events fetch, which
+    # meant a /events outage muted the alarm for the daily pull as well: two
+    # unrelated failures collapsed into one silence.
     alarms = []
     if not args.no_deadman:
         doc = unread = None
@@ -662,8 +663,8 @@ def main():
                 # Not an alarm by itself: this runs every minute, and the checkout
                 # is at most one job old, so it still answers, just later.
                 unread = e
-                print(f"::warning::dead-man's switch: origin/main unreadable ({e}); "
-                      f"judging by this job's checkout")
+                print(f"::warning::dead-man's switch: origin/main unreadable "
+                      f"({e}); judging by this job's checkout")
         stale = deadman_check(args.nfl, now, args.deadman_hours, doc=doc)
         if stale:
             if unread:
@@ -676,9 +677,13 @@ def main():
                 "[alarm] pull-lines has stopped pulling",
                 f"The dead-man's switch tripped.\n\n> {stale}\n\n"
                 f"The checked fields are `_meta.last_pull['pull-lines:<market>']` in "
-                f"`data/nfl.json` on `main`. Look at the **pull-lines** workflow: a cancelled run, a "
-                f"credit block, or an API failure all look like this.\n\n"
-                f"This issue closes itself once a pull-lines run lands."))
+                f"`data/nfl.json` on `main`. Look at the **pull-lines** workflow: a "
+                f"cancelled run, a credit block, or an API failure all look like "
+                f"this.\n\n"
+                f"This issue closes itself once every market is current. The next "
+                f"daily run clears h2h and spreads. Totals are pulled on Mondays; to "
+                f"clear them sooner (1 credit): "
+                f"`gh workflow run pull-lines.yml -f markets=total`"))
         else:
             # a condition: emit `clear` every run so a fixed pipeline auto-closes
             alarms.append(alarm(

@@ -211,7 +211,12 @@ class TestReadOrigin(unittest.TestCase):
             git("clone", "-q", "--depth=1", f"file://{up}", str(work), cwd=td)
             (up / "f.json").write_text('"after"')
             git("commit", "-qam", "b", cwd=up)
+            def ref():
+                return subprocess.run(["git", "rev-parse", "origin/main"], cwd=work,
+                                      capture_output=True, text=True).stdout
+            before = ref()
             self.assertEqual(read_origin("f.json", cwd=work), "after")
+            self.assertEqual(ref(), before, "a rehearsal diffs against origin/main")
             with self.assertRaises(OriginError):
                 read_origin("nope.json", delay=0, cwd=work)
             up.rename(Path(td) / "gone")
