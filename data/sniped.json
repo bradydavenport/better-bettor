@@ -1,18 +1,13 @@
 {
   "_meta": {
-    "updated_at": "2026-12-28T00:35:48Z",
-    "count": 33,
+    "updated_at": "2026-12-28T01:20:54Z",
+    "count": 32,
     "pruned_older_than_days": 14,
     "notes": "game_ids whose closing line has already been captured, so the */15 gate does not pull for them again. Keyed by The Odds API event id. Entries are dropped 14 days after kickoff. Written only after a pull succeeds \u2014 never before, so a failed pull retries.",
     "opener_note": "per-ISO-week record of the next-week line opener, keyed on the SUNDAY's ISO week (Sunday is the last day of an ISO week, so the Monday it fires on is a different week). fire_at is the last Sunday kickoff in America/New_York plus 4h, saved BEFORE those games disappear: /events drops a game once it finishes, so a gate that recomputed at fire time would never fire. triggered_at present = that week is done.",
     "missed_note": "games whose close was NEVER captured and whose miss has already been reported as a GitHub issue comment. Tracked so the 6h lookback reports each game once instead of once every 15 minutes. These are losses, not recoveries."
   },
   "sniped": {
-    "c4877c048defcb80e0ab37c0688f37f6": {
-      "commence_time": "2026-12-14T01:20:00Z",
-      "matchup": "Buffalo Bills @ Green Bay Packers",
-      "sniped_at": "2026-12-14T00:36:25Z"
-    },
     "690e2ee2ed5f0875f7cbaecdc51373f5": {
       "commence_time": "2026-12-15T01:15:00Z",
       "matchup": "Pittsburgh Steelers @ Jacksonville Jaguars",
@@ -178,10 +173,10 @@
   "opener": {
     "2026-W52": {
       "sunday": "2026-12-27",
-      "last_sunday_kickoff": "2026-12-28T01:20:00Z",
-      "fire_at": "2026-12-28T05:20:00Z",
+      "last_sunday_kickoff": "2026-12-28T01:23:00Z",
+      "fire_at": "2026-12-28T05:23:00Z",
       "games": 1,
-      "computed_at": "2026-12-28T00:34:02Z"
+      "computed_at": "2026-12-28T01:20:54Z"
     },
     "2026-W53": {
       "sunday": "2027-01-03",
