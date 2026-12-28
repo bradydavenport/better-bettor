@@ -14,6 +14,9 @@ perfectly — so both are asserted together throughout.
 """
 
 import json
+import re
+import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -199,6 +202,29 @@ class TestDeadmanSwitch(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             self.assertIsNotNone(deadman_check(self._nfl(td, {}), NOW))
 
+    def _markets(self, td, h2h, spreads, totals):
+        return self._nfl(td, {"pull-lines": self._ago(min(h2h, spreads, totals)),
+                              "pull-lines:h2h": self._ago(h2h),
+                              "pull-lines:spreads": self._ago(spreads),
+                              "pull-lines:totals": self._ago(totals)})
+
+    def test_a_fresh_totals_only_pull_does_not_hide_dead_moneylines(self):
+        with tempfile.TemporaryDirectory() as td:
+            msg = deadman_check(self._markets(td, 30, 30, 0.1), NOW)
+            self.assertIn("h2h", msg)
+            self.assertIn("spreads", msg)
+            self.assertNotIn("totals", msg)
+
+    def test_totals_are_weekly_so_they_get_eight_days(self):
+        with tempfile.TemporaryDirectory() as td:
+            self.assertIsNone(deadman_check(self._markets(td, 2, 2, 191), NOW))
+            self.assertIn("totals", deadman_check(self._markets(td, 2, 2, 193), NOW))
+
+    def test_a_market_never_pulled_is_an_alarm(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = self._nfl(td, {"pull-lines": self._ago(1), "pull-lines:h2h": self._ago(1)})
+            self.assertIn("spreads", deadman_check(p, NOW))
+
     def test_missing_file_is_an_alarm(self):
         self.assertIsNotNone(deadman_check("/nonexistent/nfl.json", NOW))
 
@@ -212,6 +238,73 @@ class TestDeadmanSwitch(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             self.assertIsNotNone(
                 deadman_check(self._nfl(td, {"pull-lines": "not a date"}), NOW))
+
+
+class TestDeadmanReadsOriginMain(unittest.TestCase):
+    """Issue #19, 2026-12-27: a sniper that started before 13:07 judged the daily
+    pull by its own checkout and paged two hours after that pull had landed. Seven
+    earlier pages were the same."""
+
+    NOW = "2026-12-27T15:07:30Z"
+    YESTERDAY, TODAY = "2026-12-26T13:07:26Z", "2026-12-27T13:07:25Z"
+
+    def gate(self, checkout, origin, *flags):
+        """(alarm state, body) from the real script run in a real clone."""
+        def git(*a, cwd):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                           cwd=cwd, check=True, capture_output=True)
+        def doc(ts):
+            return json.dumps({"_meta": {"last_pull": {"pull-lines": ts}}})
+        with tempfile.TemporaryDirectory() as td:
+            up, work = Path(td) / "up", Path(td) / "work"
+            (up / "data").mkdir(parents=True)
+            git("init", "-q", "-b", "main", cwd=up)
+            (up / "data/nfl.json").write_text(doc(checkout))
+            git("add", ".", cwd=up)
+            git("commit", "-qm", "a", cwd=up)
+            git("clone", "-q", "--depth=1", f"file://{up}", str(work), cwd=td)
+            if origin:
+                (up / "data/nfl.json").write_text(doc(origin))
+                git("commit", "-q", "--allow-empty", "-am", "b", cwd=up)
+            else:
+                up.rename(Path(td) / "gone")
+            (Path(td) / "events.json").write_text("[]")
+            r = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve().parent /
+                                     "scripts/close_gate.py"),
+                 "--now", self.NOW, "--events-file", f"{td}/events.json",
+                 "--state", f"{td}/s.json", "--alarms-out", f"{td}/a.json", *flags],
+                cwd=work, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            rec = next(a for a in json.loads((Path(td) / "a.json").read_text())
+                       if a["label"] == "alarm:pull-lines-stale")
+            return rec["state"], rec["body"]
+
+    def test_the_false_page_is_gone(self):
+        self.assertEqual(self.gate(self.YESTERDAY, self.TODAY)[0], "firing",
+                         "control: this is how it paged")
+        self.assertEqual(self.gate(self.YESTERDAY, self.TODAY, "--nfl-origin")[0],
+                         "clear")
+
+    def test_a_pull_missing_from_origin_still_pages(self):
+        state, body = self.gate(self.YESTERDAY, self.YESTERDAY, "--nfl-origin")
+        self.assertEqual(state, "firing")
+        self.assertIn("-f markets=total", body, "a daily run does not clear totals")
+
+    def test_unreadable_origin_falls_back_and_says_so(self):
+        self.assertEqual(self.gate(self.TODAY, None, "--nfl-origin")[0], "clear",
+                         "one failed fetch is not a dead pipeline")
+        state, body = self.gate(self.YESTERDAY, None, "--nfl-origin")
+        self.assertEqual(state, "firing")
+        self.assertIn("origin/main could not be read", body)
+
+    def test_the_sniper_passes_the_flag(self):
+        import yaml
+        wf = Path(__file__).parent / ".github/workflows/snipe-closes.yml"
+        steps = yaml.safe_load(wf.read_text())["jobs"]["snipe"]["steps"]
+        run = next(s for s in steps if s.get("id") == "snipe")["run"]
+        args = re.search(r"^ *GATE_ARGS=\((.*?)\)$", run, re.S | re.M)[1]
+        self.assertIn("--nfl-origin", args.split())
 
 
 class TestPollable(unittest.TestCase):

@@ -1,50 +1,53 @@
 """
 plan_pull.py — decide what a pull-lines run should request, and whether to run.
 
-    python3 scripts/plan_pull.py --nfl data/nfl.json
+    python3 scripts/plan_pull.py --schedule "$SCHEDULE" --override "$MARKETS"
 
 Writes `markets=` and `skip=` to $GITHUB_OUTPUT and prints its reasoning.
 
-WHY NOT github.event.schedule
------------------------------
-Market selection used to key off `github.event.schedule`, comparing it against
-the cron string that fired. That is EMPTY on workflow_dispatch. The moment the
-external doorbell starts dispatching pull-lines, a schedule-keyed rule falls
-through to its last branch on every single run — so Tuesday never takes totals
-again and nobody notices, because the run is green and the file still updates.
+TWO TRIGGERS, ONE PULL A DAY
+----------------------------
+The cron-job.org doorbell dispatches the daily pull at 13:07 UTC. The workflow's
+own cron is a backup for the day it doesn't, and GitHub has run it up to 22.6
+hours late: often the next morning, before that day's doorbell.
 
-The UTC day of week is the same information with none of that coupling: it is
-identical whether the run arrived by schedule, by doorbell, or by hand.
+So the two are not equals. **A dispatched run is never skipped.** Only the backup
+can skip, and only when every market it was due to pull has been pulled by
+pull-lines since the moment it was due.
 
-AND NOT THE INPUT DEFAULT
--------------------------
-The `markets` input used to declare `default: "total"`. GitHub applies declared
-input defaults to API dispatches, so a bare {"ref":"main"} from cron-job.org
-would have requested TOTALS ONLY — one credit, no moneyline, no spread — while
-looking like a perfectly healthy daily pull. The input now defaults to `auto`,
-which explicitly means "decide by day of week", so the absence of a choice can
-never masquerade as a choice.
+The rule used to be "skip anything within 12 hours of the last pull-lines pull".
+That let yesterday's late backup make today's real pull skip (nine times in
+December 2026), and would have let a manual totals-only pull do the same, on a
+green run.
 
-THE RECENCY GUARD
------------------
-The `*/15` schedule is kept as a backup for the doorbell, which means on any day
-GitHub actually honours the cron, BOTH fire and the day is pulled twice — double
-credits, two commits, two sets of ledger rows for the same day. The guard skips a
-run whose work was already done within --min-interval-hours, read from
-`_meta.last_pull['pull-lines']`. An explicit markets override always wins, so a
-deliberate manual pull is never blocked.
+Unknown always means pull. A needless pull costs 2 or 3 credits; a needless skip
+loses lines that cannot be recovered.
+
+MARKETS GO BY THE DAY THE RUN WAS DUE
+-------------------------------------
+Monday takes all three markets, every other UTC day moneyline and spread. For the
+backup that is the day it was DUE, so Monday's backup still gets totals when it
+lands on Tuesday. An empty input means `auto`, so the absence of a choice can never
+masquerade as one; an explicit choice always wins.
 """
 
 import argparse
-import json
 import os
+import re
 import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-OPENER_ISO_DOW = 2          # Tuesday, per date -u +%u / isoweekday()
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from scripts.last_pull import MARKETS, OriginError, key, read_origin  # noqa: E402
+
+WRITER = "pull-lines"
+OPENER_ISO_DOW = 1          # Monday, per date -u +%u / isoweekday()
 OPENER_MARKETS = "all"      # the opener takes totals too
 DRIFT_MARKETS = "ml,spread"
-DEFAULT_MIN_INTERVAL_H = 12
+# the same choices under the API's names, which is how last_pull records them
+NEEDS = {OPENER_MARKETS: MARKETS, DRIFT_MARKETS: ("h2h", "spreads")}
 AUTO = "auto"
 
 
@@ -58,80 +61,92 @@ def _parse(s):
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-def choose_markets(override, now):
+def due_at(schedule, now):
+    """When the daily cron that started this run was due: its latest slot, or None.
+
+    `schedule` is github.event.schedule, the cron string itself, so moving the cron
+    cannot leave a second copy of the time behind here.
+    """
+    m = re.fullmatch(r"\s*(\d{1,2}) (\d{1,2}) \* \* \*\s*", schedule or "")
+    if not m or int(m[1]) > 59 or int(m[2]) > 23:
+        return None
+    due = now.replace(hour=int(m[2]), minute=int(m[1]), second=0, microsecond=0)
+    return due if due <= now else due - timedelta(days=1)
+
+
+def choose_markets(override, day):
     """(markets, reason). An explicit override always wins."""
     ov = (override or "").strip()
     if ov and ov.lower() != AUTO:
         return ov, "explicit override"
-    if now.isoweekday() == OPENER_ISO_DOW:
-        return OPENER_MARKETS, f"{now:%A} (UTC) — the opener, all 3 markets"
-    return DRIFT_MARKETS, f"{now:%A} (UTC) — drift pull"
+    if day.isoweekday() == OPENER_ISO_DOW:
+        return OPENER_MARKETS, f"{day:%A} (UTC) — the opener, all 3 markets"
+    return DRIFT_MARKETS, f"{day:%A} (UTC) — drift pull"
 
 
-def last_pull_at(nfl_path, writer="pull-lines"):
-    """When this writer last pulled, from _meta.last_pull. None if unknown."""
+def should_skip(last_pull, due, markets):
+    """(skip, reason) for the BACKUP run that was due at `due`."""
+    for m in NEEDS[markets]:
+        at = _parse(last_pull.get(key(WRITER, m)))
+        if at is None:
+            return False, f"no recorded {WRITER} pull of {m}"
+        if at < due:
+            return False, (f"{m} not pulled since this run was due; "
+                           f"last {at:%Y-%m-%dT%H:%M:%SZ}")
+    return True, (f"backup not needed: {', '.join(NEEDS[markets])} pulled since it "
+                  f"was due at {due:%Y-%m-%dT%H:%M:%SZ}")
+
+
+def plan(override, schedule, now, read=read_origin):
+    """(markets, why, skip, skip_why)."""
+    due = due_at(schedule, now)
+    markets, why = choose_markets(override, due or now)
+    if not schedule:
+        return markets, why, False, "dispatched — never skipped"
+    if due is None:
+        return markets, why, False, f"cannot tell when cron {schedule!r} was due"
     try:
-        doc = json.loads(open(nfl_path).read())
-    except (OSError, ValueError):
-        return None
-    lp = ((doc.get("_meta") or {}).get("last_pull") or {}) if isinstance(doc, dict) else {}
-    return _parse(lp.get(writer))
+        last = read("data/nfl.json")["_meta"]["last_pull"]
+        skip, skip_why = should_skip(last, due, markets)
+    except (OriginError, AttributeError, KeyError, TypeError) as e:
+        return markets, why, False, (f"cannot tell what was pulled "
+                                     f"({type(e).__name__}: {e})")
+    return markets, why, skip, skip_why
 
 
-def should_skip(nfl_path, now, min_interval_h, override):
-    """(skip, reason). Never skips when markets were chosen explicitly."""
-    ov = (override or "").strip()
-    if ov and ov.lower() != AUTO:
-        return False, "explicit override — never skipped"
-    if min_interval_h <= 0:
-        return False, "recency guard disabled"
-    last = last_pull_at(nfl_path)
-    if not last:
-        return False, "no recorded previous pull-lines pull"
-    age_h = (now - last).total_seconds() / 3600
-    if age_h < min_interval_h:
-        return True, (f"pull-lines already pulled {age_h:.1f}h ago (<{min_interval_h}h) "
-                      f"— the doorbell and the backup schedule both fired")
-    return False, f"last pull-lines pull was {age_h:.1f}h ago"
-
-
-def set_output(key, value):
+def set_output(name, value):
     path = os.getenv("GITHUB_OUTPUT")
     if not path:
         return
-    try:
-        with open(path, "a") as f:
-            f.write(f"{key}={value}\n")
-    except OSError:
-        pass
+    with open(path, "a") as f:
+        f.write(f"{name}={value}\n")
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--override", default=os.getenv("MARKETS_OVERRIDE") or "",
+    ap.add_argument("--override", default="",
                     help="the workflow_dispatch markets input; 'auto' or empty "
-                         "means decide by UTC day of week")
-    ap.add_argument("--nfl", default="data/nfl.json",
-                    help="file holding _meta.last_pull (default: data/nfl.json)")
-    ap.add_argument("--min-interval-hours", type=float,
-                    default=DEFAULT_MIN_INTERVAL_H,
-                    help=f"skip if pull-lines already pulled this recently "
-                         f"(default: {DEFAULT_MIN_INTERVAL_H}; 0 disables)")
+                         "means decide by day")
+    ap.add_argument("--schedule", default="",
+                    help="github.event.schedule: the cron that started this run, "
+                         "empty when it was dispatched")
     ap.add_argument("--now", default=None, help="override the clock — for tests")
     args = ap.parse_args()
 
     now = _parse(args.now) or datetime.now(timezone.utc)
-    markets, why = choose_markets(args.override, now)
-    skip, skip_why = should_skip(args.nfl, now, args.min_interval_hours, args.override)
+    markets, why, skip, skip_why = plan(args.override, args.schedule, now)
 
     print(f"now:     {now:%Y-%m-%dT%H:%M:%SZ} ({now:%A} UTC)")
+    print(f"trigger: {f'backup cron {args.schedule!r}' if args.schedule else 'dispatch'}")
     print(f"markets: {markets}   ({why})")
     print(f"skip:    {str(skip).lower()}   ({skip_why})")
     set_output("markets", markets)
     set_output("skip", str(skip).lower())
     if skip:
         print(f"::notice::pull-lines skipped — {skip_why}")
+    elif "cannot tell" in skip_why:
+        print(f"::warning::pull-lines is pulling anyway — {skip_why}")
     return 0
 
 

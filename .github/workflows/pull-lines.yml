@@ -12,22 +12,21 @@ name: pull-lines
 # 1st — never a charge.
 #
 # TRIGGERING: the external cron-job.org doorbell dispatches this daily at 13:07
-# UTC, because this repo honours its `schedule` crons roughly 4% of the time and
-# ran 3-7h late every day it did. The cron below is retained purely as a backup;
-# scripts/plan_pull.py skips a run whose work was already done, so the two
-# triggers cannot double-spend credits on the same day.
+# UTC. The cron below is only a backup for a day it doesn't: GitHub runs it 4 to 23
+# hours late, often after midnight. scripts/plan_pull.py never skips a dispatched
+# run, and skips the backup once the pull it was backing up has landed.
 
 on:
   schedule:
-    # Backup only — the doorbell is the primary trigger. One entry now: market
-    # selection reads the UTC day of week, not which cron fired.
+    # Backup only — the doorbell is the primary trigger. plan_pull.py reads this
+    # run's due time out of the cron string, so keep it "M H * * *".
     # :07, not :00 — off the top of the hour so this does not compete with the
     # sniper's */15 ticks for a runner slot.
     - cron: "7 13 * * *"
   workflow_dispatch:
     inputs:
       markets:
-        description: "Markets to pull — 'auto' decides by UTC day of week (Tue = all 3)"
+        description: "Markets to pull — 'auto' decides by UTC day of week (Mon = all 3)"
         type: choice
         default: "auto"
         options:
@@ -61,15 +60,14 @@ jobs:
 
       - run: pip install -r requirements.txt
 
-      # Decides markets by UTC DAY OF WEEK, not by github.event.schedule, which
-      # is empty on workflow_dispatch and would have silently dropped Tuesday's
-      # totals the moment the doorbell took over. Also guards against the
-      # doorbell and the backup cron both firing on the same day.
+      # Which markets, and whether the backup is still needed. SCHEDULE is empty on
+      # a dispatch, and that emptiness means "never skip": see plan_pull.py.
       - name: Plan the pull
         id: plan
         env:
           MARKETS_OVERRIDE: ${{ github.event.inputs.markets }}
-        run: python3 scripts/plan_pull.py --nfl data/nfl.json
+          SCHEDULE: ${{ github.event.schedule }}
+        run: python3 scripts/plan_pull.py --schedule "$SCHEDULE" --override "$MARKETS_OVERRIDE"
 
       # The credit guard was inert in CI for its whole life: Usage read a
       # gitignored file, so every run started at zero and check() never fired.
@@ -166,7 +164,7 @@ jobs:
         if: steps.pull.outputs.pulled != 'true' && steps.pull.outcome != 'failure'
         run: |
           if [ "${{ steps.plan.outputs.skip }}" = "true" ]; then
-            echo "skipped by the recency guard — pull-lines already pulled today"
+            echo "backup run not needed: every market it was due to pull has been pulled since (see Plan the pull)"
           else
             echo "no API call was made — nothing written, nothing committed"
           fi

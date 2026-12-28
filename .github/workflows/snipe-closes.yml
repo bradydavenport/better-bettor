@@ -133,7 +133,7 @@ jobs:
 
             : > "$RUNNER_TEMP/gate.out"
             GATE_ARGS=(--state "$STATE" --alarms-out "$RUNNER_TEMP/gate-alarms.json"
-                       --heartbeat-repo "$REPO" --heartbeat-exclude-run "$RUN_ID"
+                       --nfl-origin --heartbeat-repo "$REPO" --heartbeat-exclude-run "$RUN_ID"
                        "${STATE_REF_ARGS[@]}")
             if [ -n "$WINDOW" ]; then
               GATE_ARGS+=(--window "$WINDOW")
