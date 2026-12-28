@@ -79,6 +79,8 @@ from pathlib import Path
 import requests
 from dotenv import load_dotenv
 
+from scripts import odds_api
+
 load_dotenv()
 
 # --------------------------------------------------------------------------- #
@@ -185,6 +187,12 @@ ALARM_DB_WRITE = "alarm:db-write"
 # so the sniper's loop can tell it from a failed pull: it must finish recording
 # this one and keep polling, because later closes are still there to be captured.
 EXIT_LEDGER_FAILED = 3
+# The API refused us (key or credits). Its alarm is in --alarms-out and its label in
+# the `alarm` output. Trying again cannot help until someone acts.
+EXIT_REFUSED = 4
+# The API is unreachable or erroring. Nothing was written; worth another try.
+EXIT_API_DOWN = 5
+API_RETRY_DELAYS = (3, 10)
 DB_RETRY_DELAYS = (2, 5)        # seconds; Neon can be waking from scale-to-zero
 
 
@@ -422,6 +430,10 @@ class Usage:
             self.data["month"] = month
             self.data["month_credits"] = 0
             self.data["month_force_credits"] = 0
+            # The API's count resets on the 1st too. Keeping last month's would
+            # block every pull for good once it reached zero, since only a pull
+            # refreshes it.
+            self.data["api_remaining"] = self.data["api_used"] = None
 
     def save(self, daily_limit=DEFAULT_DAILY_LIMIT):
         """Write the one ledger: public snapshot + private counters."""
@@ -571,7 +583,7 @@ class TheOddsAPIAdapter:
 
     def __init__(self, api_key, book="pinnacle", markets=None, books=None):
         if not api_key:
-            sys.exit("ODDS_API_KEY not set (put it in .env or export it).")
+            raise odds_api.missing_key()
         self.api_key = api_key
         # `book` is the benchmark: the only one normalize() reads, so the only
         # one that reaches data/nfl.json. `books` is the full roster we request
@@ -590,10 +602,7 @@ class TheOddsAPIAdapter:
 
     def _get(self, path, **params):
         params["apiKey"] = self.api_key
-        r = requests.get(f"{self.BASE}{path}", params=params, timeout=20)
-        # surface quota + a readable error before raise_for_status eats the body
-        if not r.ok:
-            sys.exit(f"The Odds API {r.status_code}: {r.text}")
+        r = self._request(f"{self.BASE}{path}", params)
         rem = r.headers.get("x-requests-remaining")
         used = r.headers.get("x-requests-used")
         last = r.headers.get("x-requests-last")
@@ -604,6 +613,30 @@ class TheOddsAPIAdapter:
             print(f"[quota] remaining={rem} used={used} this_call={last}",
                   file=sys.stderr)
         return r.json()
+
+    @staticmethod
+    def _request(url, params):
+        """GET, or ApiError. Outages and a rejected key are tried again briefly.
+
+        Not after a read timeout: that request may have been served and charged.
+        """
+        for attempt in range(len(API_RETRY_DELAYS) + 1):
+            again = True
+            try:
+                r = requests.get(url, params=params, timeout=20)
+                if r.ok:
+                    return r
+                print(f"[warn] The Odds API {r.status_code}: {r.text[:300]}",
+                      file=sys.stderr)
+                err = odds_api.from_response(r.status_code, r.text)
+                again = err.kind == odds_api.DOWN or err.kind in odds_api.KEY_KINDS
+            except requests.RequestException as e:
+                err = odds_api.from_exception(e)
+                again = not isinstance(e, requests.ReadTimeout)
+            if not again or attempt == len(API_RETRY_DELAYS):
+                raise err from None
+            print(f"[warn] {err.what}; trying again", file=sys.stderr)
+            time.sleep(API_RETRY_DELAYS[attempt])
 
     def fetch_raw(self, sport, days=0):
         api_key = SPORT_KEYS[sport][0]
@@ -1039,6 +1072,32 @@ def self_test_limiter():
     print("[ok] limiter blocks on monthly cap, api_remaining and daily limit")
 
 
+def write_alarms(path, records):
+    if not path:
+        return
+    try:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(json.dumps(records, indent=2) + "\n")
+        print(f"[ok] wrote {len(records)} alarm record(s) to {path}", file=sys.stderr)
+    except OSError as e:
+        print(f"[warn] could not write {path}: {e}", file=sys.stderr)
+
+
+def api_failed(err, alarms_out):
+    """End the run on an ApiError. Never returns."""
+    set_output("pulled", "false")
+    print(f"::error::The Odds API: {err.what}")
+    if err.kind == odds_api.CREDITS:
+        rec = odds_api.credits_alarm(err.what)
+    elif err.kind in odds_api.KEY_KINDS:
+        rec = odds_api.key_alarm(err)
+    else:
+        sys.exit(EXIT_API_DOWN if err.kind == odds_api.DOWN else 1)
+    write_alarms(alarms_out, [rec])
+    set_output("alarm", rec["label"])
+    sys.exit(EXIT_REFUSED)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1123,8 +1182,11 @@ def main():
     # other source keeps its single-book behaviour.
     roster = LOGGED_BOOKS if args.source == "theoddsapi" else None
     benchmark = args.benchmark_book or args.book or default_book
-    adapter = cls(os.getenv(env_var), book=benchmark, markets=markets,
-                  books=roster)
+    try:
+        adapter = cls((os.getenv(env_var) or "").strip(), book=benchmark,
+                      markets=markets, books=roster)
+    except odds_api.ApiError as e:
+        api_failed(e, args.alarms_out)
 
     metered = args.source == "theoddsapi"
     if metered:
@@ -1139,9 +1201,14 @@ def main():
             print("[skip] no API call made; no file written, nothing to commit",
                   file=sys.stderr)
             set_output("pulled", "false")
+            write_alarms(args.alarms_out, [odds_api.credits_alarm(str(e))])
+            set_output("alarm", odds_api.ALARM_CREDITS)
             return
 
-    raw = adapter.fetch_raw(args.sport, days=args.days)
+    try:
+        raw = adapter.fetch_raw(args.sport, days=args.days)
+    except odds_api.ApiError as e:
+        api_failed(e, args.alarms_out)
     # One stamp for the whole run, so a ledger row and the _meta it was written
     # alongside can be correlated exactly.
     pulled_at = _now_iso()
@@ -1167,14 +1234,10 @@ def main():
             (lambda: coverage_baselines(sport_key)) if use_db else (lambda: ({}, 0)))
         if db_alarm:
             cov_alarms.append(db_alarm)
-        if args.alarms_out:
-            try:
-                Path(args.alarms_out).parent.mkdir(parents=True, exist_ok=True)
-                Path(args.alarms_out).write_text(json.dumps(cov_alarms, indent=2) + "\n")
-                print(f"[ok] wrote {len(cov_alarms)} alarm record(s) to "
-                      f"{args.alarms_out}", file=sys.stderr)
-            except OSError as e:
-                print(f"[warn] could not write {args.alarms_out}: {e}", file=sys.stderr)
+            set_output("alarm", db_alarm["label"])
+        cov_alarms += [odds_api.clear(odds_api.ALARM_KEY),
+                       odds_api.clear(odds_api.ALARM_CREDITS)]
+        write_alarms(args.alarms_out, cov_alarms)
 
     if metered:
         usage.record(adapter.last_cost or adapter.estimated_cost,

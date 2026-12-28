@@ -140,16 +140,32 @@ market: a totals-only pull would otherwise hide a day with no moneylines.
 
 ## `sniped.json` — closes already captured
 
-Two maps. `sniped` is `{game_id: {commence_time, matchup, sniped_at}}`, keyed by Odds API event id, so
+Four maps. `sniped` is `{game_id: {commence_time, matchup, sniped_at}}`, keyed by Odds API event id, so
 the every-15-minutes gate doesn't pull twice for the same close. Entries are
 pruned 14 days after kickoff. Written **only after a pull succeeds** — marking
 first would record a close as captured even when the pull failed, and a missed
 close cannot be recovered later.
 
 `missed` is `{game_id: {commence_time, matchup, reported_at}}` — games whose close
-was never captured **and whose miss has already been reported**. The gate looks
-back 6 hours for misses, which is 24 runs at `*/15`; without this the same game
-would page every 15 minutes. Each game is reported exactly once.
+was never captured **and whose miss has already been reported**, so each is reported
+once. A game is added only after its issue has been posted; if GitHub was down, the
+next pass posts it. (If the commit recording it never lands, it can repeat. Twice
+beats never.)
+
+`watch` is `{game_id: {commence_time, away_team, home_team, saved_at}}` — kickoffs
+saved while still ahead. `/events` drops a game once it finishes, so when the
+schedule is unreadable from before kickoff until after the final whistle, this is the
+only evidence the close was missed. A game leaves when it is sniped or its miss is
+posted, **never by age**. Rules:
+
+- `/events` beats the saved time whenever it lists the game, so a flexed kickoff is
+  not a miss. Moves under 15 minutes are not saved; kickoffs drift that much.
+- A game that vanished but whose matchup is listed under a new id within 4 days was
+  postponed (`moved_to`), and is judged under the new id.
+- An empty `/events` while saved games are still ahead is an outage, not an empty
+  schedule.
+
+After a rejected push the maps are merged (`close_gate.merge_docs`), never replaced.
 
 `opener` is the per-week record of the **next-week line opener**, keyed on the
 **Sunday's** ISO week:
@@ -182,6 +198,15 @@ An opener pull writes `writer=opener` and **never marks games as sniped**. If it
 did, the close gate would skip them and a whole week of closing lines would be
 lost to a feature meant to add data.
 
+### Old loop, new scripts
+
+A sniper's loop is fixed when its job starts, up to 5.5 hours before it ends. If its
+push is rejected it does `git reset --hard origin/main`, so from then on that **old
+loop runs whatever scripts are on `main`**. This happens most Sundays. So any new
+behaviour in `close_gate.py` that needs the loop's cooperation is behind an optional
+flag, and leaving the flag out must behave as before. `TestOldLoopNewScripts` checks
+it. The other way round cannot happen on `main`.
+
 ### Known items
 
 - **`pull-rosters` cron times are fixed-UTC and drift an hour at DST.**
@@ -201,6 +226,10 @@ nobody reads a green run's log:
 
 | label | fixed title | kind |
 |---|---|---|
+| `alarm:odds-api-key` | `[alarm] the Odds API key is missing or rejected` | condition — auto-closes on the first call the API accepts |
+| `alarm:odds-credits` | `[alarm] out of Odds API credits` | condition — auto-closes on the next good **pull** (`/events` is free, so it proves nothing) |
+| `alarm:events-down` | `[alarm] the Odds API schedule is unreachable` | condition — opens after 15 unbroken minutes, auto-closes on the first good reply |
+| `alarm:run-failed-<workflow>` | `[alarm] <workflow> runs are failing` | condition — auto-closes on the next clean run. Silent if one of the others already explains the failure |
 | `alarm:pull-lines-stale` | `[alarm] pull-lines has stopped pulling` | condition — auto-closes |
 | `alarm:book-missing-<book>` | `[alarm] book returning 0 games: <book>` | condition — auto-closes, one label per book |
 | `alarm:db-backup` | `[alarm] the odds database backup is failing` | condition — auto-closes |
@@ -218,7 +247,18 @@ Coverage **warnings** (a book below its own baseline but still present) stay
 annotations only — normal book-by-book variance is not worth a notification.
 
 Most of these leave the run green: `::error::` annotations don't fail a job, and
-the router always exits 0. The two database alarms are the exception and fail it. `.github/workflows/test-alarm.yml` is a manual
+the router always exits 0. The two database alarms fail it, and so does a pull the
+API refuses.
+
+**An alarm that was detected must reach an issue.** `close_gate.py` writes its alarms
+file on every exit, crashes included, and the sniper routes it before acting on
+anything else. Issue text never quotes the API or an HTTP error: issues are public,
+Actions masks secrets only in logs, and those errors contain the key.
+
+Not covered: GitHub itself being down, and a failed checkout (the alarm script isn't
+there yet; the run goes red).
+
+`.github/workflows/test-alarm.yml` is a manual
 `workflow_dispatch` that opens and then closes a `[test]` issue, to confirm the
 channel still works.
 

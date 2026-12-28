@@ -26,6 +26,7 @@ for attempt in 1 2 3; do
   git reset --hard origin/main
   ARGS=()
   [ -f "$OUT/sniped_ids.json" ] && ARGS+=(--ids   "$OUT/sniped_ids.json")
+  [ -f "$OUT/state.json"      ] && ARGS+=(--state "$OUT/state.json")
   [ -f "$OUT/nfl.json"        ] && ARGS+=(--nfl   "$OUT/nfl.json")
   [ -f "$OUT/usage.json"      ] && ARGS+=(--usage "$OUT/usage.json")
   if [ ${#ARGS[@]} -gt 0 ]; then

@@ -97,7 +97,7 @@ jobs:
             --spill-dir "$RUNNER_TEMP/out/unwritten" \
             --alarms-out "$RUNNER_TEMP/pull-alarms.json"
 
-      - name: Route coverage and ledger alarms to issues
+      - name: Route the pull's alarms to issues
         # Not gated on pulled=true, and neither is the upload: a pull can fail its
         # ledger write and then crash, and its rows must survive that too.
         if: always() && steps.pull.outcome != 'skipped'
@@ -105,7 +105,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ALARM_ASSIGNEE: ${{ github.repository_owner }}
-        run: python3 scripts/alarm.py --from-file "$RUNNER_TEMP/pull-alarms.json"
+        run: |
+          python3 scripts/alarm.py --from-file "$RUNNER_TEMP/pull-alarms.json" \
+            --routed-out "$RUNNER_TEMP/pull-routed.json"
 
       # Captured to $RUNNER_TEMP, which `git reset --hard` cannot touch.
       - name: Capture this run's outputs
@@ -178,3 +180,19 @@ jobs:
             echo "::error::the pull itself failed; see the 'Pull NFL lines' step"
           fi
           exit 1
+
+      # LAST, so it sees every other step. Covers what no specific alarm does: a
+      # failed install, commit or push, or a pull that crashed.
+      - name: Alarm if this run failed
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ALARM_ASSIGNEE: ${{ github.repository_owner }}
+          STATUS: ${{ job.status }}
+          REASON: ${{ steps.pull.outputs.alarm }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 scripts/run_alarm.py --workflow pull-lines --status "$STATUS" \
+            --reason "$REASON" --routed "$RUNNER_TEMP/pull-routed.json" \
+            --url "$RUN_URL" --out "$RUNNER_TEMP/run-alarm.json"
+          python3 scripts/alarm.py --from-file "$RUNNER_TEMP/run-alarm.json"

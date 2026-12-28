@@ -50,6 +50,9 @@ NEVER FAILS
 Always exits 0. Alarm plumbing must not turn a successful data pull into a failed
 run, and a broken `gh` must not cost a pull we already paid credits for. Issues
 are the alarm channel; the run status is not.
+
+A caller that must know whether an alarm got out passes --routed-out and reads back
+the labels that did. The file is written even when nothing was routed.
 """
 
 import argparse
@@ -58,6 +61,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 
 DEFAULT_THROTTLE_HOURS = 24
@@ -279,13 +283,25 @@ def main():
                     help="GitHub user to assign and @mention on every alarm "
                          "(default: $ALARM_ASSIGNEE). Without this, alarms open "
                          "issues that generate no push notification.")
+    ap.add_argument("--routed-out", default=None,
+                    help="write the labels of FIRING alarms that reached an issue "
+                         "here (JSON list)")
     ap.add_argument("--dry-run", action="store_true",
                     help="read state but make no changes")
     ap.add_argument("--now", default=None, help="override the clock — for tests")
     args = ap.parse_args()
 
     now = _parse(args.now) or _now()
+    routed = []
+    try:
+        return route(args, now, routed)
+    finally:
+        if args.routed_out:
+            with open(args.routed_out, "w") as f:
+                json.dump(routed, f)
 
+
+def route(args, now, routed):
     try:
         with open(args.from_file) as f:
             records = json.load(f)
@@ -314,7 +330,14 @@ def main():
     gh = Gh(args.gh_bin, repo=args.repo, dry_run=args.dry_run,
             assignee=args.assignee)
     try:
-        issues = gh.open_issues()
+        for attempt in range(1, 4):
+            try:
+                issues = gh.open_issues()
+                break
+            except GhError:                  # read-only, so safe to repeat
+                if attempt == 3:
+                    raise
+                time.sleep(2)
     except GhError as e:
         print(f"::warning::alarm router: could not list issues ({e}); alarms "
               f"were detected but not routed")
@@ -327,6 +350,8 @@ def main():
     for rec in records:
         try:
             print(f"     {handle(gh, rec, issues, now, outputs)}", file=sys.stderr)
+            if (rec.get("state") or "firing").lower() == "firing" and not args.dry_run:
+                routed.append(rec.get("label"))
         except GhError as e:
             # One broken record must not stop the others, and must not fail the run.
             print(f"::warning::alarm router: {rec.get('label')} failed: {e}")
