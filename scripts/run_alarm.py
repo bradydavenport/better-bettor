@@ -51,15 +51,17 @@ def main():
     ap.add_argument("--workflow", required=True)
     ap.add_argument("--status", required=True, help="job.status")
     ap.add_argument("--reason", default="", help="label that explains the failure")
-    ap.add_argument("--routed", default=None, help="alarm.py's --routed-out file")
+    ap.add_argument("--routed", default=None,
+                    help="alarm.py's --routed-out file, or several appended")
     ap.add_argument("--practice", default="", help="'true' for a rehearsal or dry run")
     ap.add_argument("--url", default="")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     try:
-        routed = json.loads(Path(a.routed).read_text())
-    except (OSError, ValueError, TypeError):
-        routed = []
+        text = Path(a.routed).read_text()
+    except (OSError, TypeError):
+        text = ""
+    routed = [a.reason] if a.reason and json.dumps(a.reason) in text else []
     recs = decide(a.workflow, a.status, a.reason, routed, a.url, a.practice == "true")
     Path(a.out).write_text(json.dumps(recs, indent=2) + "\n")
     print(f"[ok] status={a.status} reason={a.reason or 'none'} -> "

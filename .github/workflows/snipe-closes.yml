@@ -127,6 +127,9 @@ jobs:
           GATE_FAILS=0
           PULL_FAILS=0
           BLOCKED=
+          UNPUSHED=0
+          CARRY="$RUNNER_TEMP/carry.json"
+          POSTED="$RUNNER_TEMP/posted.txt"      # every alarm label that reached an issue
           # The last step alarms on any failed run, unless the alarm named here
           # already explains it. So every deliberate exit says which, or none.
           finish() { echo "reason=$2" >> "$GITHUB_OUTPUT"; exit "$1"; }
@@ -162,7 +165,9 @@ jobs:
             # Alarms first, whatever the gate's exit code: it saves them even when it
             # crashes, and nothing below may stop them going out.
             python3 scripts/alarm.py --from-file "$RUNNER_TEMP/gate-alarms.json" \
-              --routed-out "$RUNNER_TEMP/gate-routed.json" || true
+              --routed-out "$RUNNER_TEMP/gate-routed.json" --carry "$CARRY" || true
+            cat "$RUNNER_TEMP/gate-routed.json" >> "$POSTED" || true
+            BLOCKED=$(sed -n 's/^alarm=//p' "$RUNNER_TEMP/gate.out" | tail -1)
 
             # Remember a missed close as reported only once its issue exists. If
             # GitHub was down, the next pass posts it.
@@ -186,10 +191,22 @@ jobs:
             # A reported missed close, or a newly computed opener fire_at, is real
             # output even on a run that pulls nothing.
             if [ "$TEST_MODE" != "true" ] && ! git diff --quiet -- data/sniped.json; then
-              cp data/sniped.json "$RUNNER_TEMP/out/state.json"
               git add data/sniped.json
               git commit -q -m "data: record snipe state"
-              bash scripts/push_with_replay.sh "data: record snipe state" || echo "::warning::could not push snipe state"
+              UNPUSHED=1
+            fi
+            # Not a detail: it holds the saved kickoffs, the reported misses and the
+            # opener's fire time. Retry each pass, and fail the run if it won't land.
+            if [ "$UNPUSHED" != 0 ]; then
+              if bash scripts/push_with_replay.sh "data: record snipe state"; then
+                UNPUSHED=0
+              else
+                echo "::warning::could not push snipe state"
+                UNPUSHED=$((UNPUSHED + 1))
+                if [ "$UNPUSHED" -gt 3 ]; then
+                  finish 1 ""
+                fi
+              fi
             fi
 
             if [ "$PULL" = "true" ] && [ "$DRY_RUN" != "true" ]; then
@@ -213,12 +230,10 @@ jobs:
               # KEEP POLLING: dying here would also cost every later close in this
               # job's window. The job still fails at the end.
               python3 scripts/alarm.py --from-file "$RUNNER_TEMP/pull-alarms.json" \
-                --routed-out "$RUNNER_TEMP/pull-routed.json" || true
+                --routed-out "$RUNNER_TEMP/pull-routed.json" --carry "$CARRY" || true
+              cat "$RUNNER_TEMP/pull-routed.json" >> "$POSTED" || true
               PULLED=$(sed -n 's/^pulled=//p' "$RUNNER_TEMP/pull.out" | tail -1)
               WHY=$(sed -n 's/^alarm=//p'     "$RUNNER_TEMP/pull.out" | tail -1)
-              if [ -n "$WHY" ]; then
-                cp "$RUNNER_TEMP/pull-routed.json" "$RUNNER_TEMP/reason-routed.json" || true
-              fi
               if [ "$RC" = 3 ]; then
                 LEDGER_FAILURES=$((LEDGER_FAILURES + 1))
               elif [ "$RC" = 5 ]; then
@@ -257,7 +272,7 @@ jobs:
                   --state "$STATE" --no-deadman --no-opener
               else
                 python3 scripts/close_gate.py --mark --state "$STATE" \
-                  --captured "$RUNNER_TEMP/captured.json" --horizon "$HORIZON" --ids-out "$RUNNER_TEMP/out/sniped_ids.json" \
+                  --captured "$RUNNER_TEMP/captured.json" --horizon "$HORIZON" \
                   --no-deadman
               fi
 
@@ -266,7 +281,6 @@ jobs:
                 git add data/nfl.json data/usage.json
                 git commit -q -m "data: snipe-test rehearsal pull (not a close)"
               else
-                cp data/sniped.json "$RUNNER_TEMP/out/state.json"
                 git add data/nfl.json data/usage.json data/sniped.json
                 git commit -q -m "${MSG:-data: snipe}"
               fi
@@ -276,6 +290,7 @@ jobs:
                 MSG="data: close snipe — $COUNT game(s) @ $HORIZON"
               fi
               bash scripts/push_with_replay.sh "$MSG"
+              UNPUSHED=0
               PULLS=$((PULLS + 1))
               JUST_PULLED=1
               echo "::endgroup::"
@@ -308,7 +323,12 @@ jobs:
           echo "completed with $PULLS pull(s)"
           if [ "$LEDGER_FAILURES" -gt 0 ]; then
             echo "::error::$LEDGER_FAILURES pull(s) did NOT reach Postgres. Their rows are in this run's artifact under unwritten/ — see the alarm:db-write issue."
-            finish 1 alarm:db-write
+            # A record still in CARRY never reached its issue, so it explains nothing.
+            finish 1 "$([ -s "$CARRY" ] || echo alarm:db-write)"
+          fi
+          if [ "$UNPUSHED" != 0 ]; then
+            echo "::error::the snipe state never reached main"
+            finish 1 ""
           fi
           finish 0 "$BLOCKED"
 
@@ -348,6 +368,6 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python3 scripts/run_alarm.py --workflow snipe-closes --status "$STATUS" \
-            --reason "$REASON" --routed "$RUNNER_TEMP/reason-routed.json" --practice "$PRACTICE" \
+            --reason "$REASON" --routed "$RUNNER_TEMP/posted.txt" --practice "$PRACTICE" \
             --url "$RUN_URL" --out "$RUNNER_TEMP/run-alarm.json"
           python3 scripts/alarm.py --from-file "$RUNNER_TEMP/run-alarm.json"

@@ -149,8 +149,8 @@ close cannot be recovered later.
 `missed` is `{game_id: {commence_time, matchup, reported_at}}` — games whose close
 was never captured **and whose miss has already been reported**, so each is reported
 once. A game is added only after its issue has been posted; if GitHub was down, the
-next pass posts it. (If the commit recording it never lands, it can repeat. Twice
-beats never.)
+next pass posts it. If the commit recording it never lands, the router still won't
+repeat a game the open issue already names.
 
 `watch` is `{game_id: {commence_time, away_team, home_team, saved_at}}` — kickoffs
 saved while still ahead. `/events` drops a game once it finishes, so when the
@@ -166,6 +166,8 @@ posted, **never by age**. Rules:
   schedule.
 
 After a rejected push the maps are merged (`close_gate.merge_docs`), never replaced.
+Ours come from `ORIG_HEAD`, the commit the reset abandoned, so only what was really
+committed is replayed and a rehearsal's scratch marks cannot leak in.
 
 `opener` is the per-week record of the **next-week line opener**, keyed on the
 **Sunday's** ISO week:
@@ -255,8 +257,8 @@ file on every exit, crashes included, and the sniper routes it before acting on
 anything else. Issue text never quotes the API or an HTTP error: issues are public,
 Actions masks secrets only in logs, and those errors contain the key.
 
-Not covered: GitHub itself being down, and a failed checkout (the alarm script isn't
-there yet; the run goes red).
+Not covered: GitHub itself being down, a failed checkout (the alarm script isn't there
+yet; the run goes red), and a job GitHub cancels at its 6-hour cap.
 
 `.github/workflows/test-alarm.yml` is a manual
 `workflow_dispatch` that opens and then closes a `[test]` issue, to confirm the

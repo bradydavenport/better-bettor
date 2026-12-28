@@ -58,7 +58,7 @@ arg = lambda f: a[a.index(f) + 1]
 verb = " ".join(a[:2])
 if verb == "issue list": print(json.dumps([i for i in db if i["open"]]))
 elif verb == "issue view":
-    print(json.dumps({"comments": next(i for i in db if str(i["number"]) == a[2])["comments"]}))
+    print(json.dumps(next(i for i in db if str(i["number"]) == a[2])))
 elif verb == "issue create":
     if os.path.exists(p + ".nocreate"): sys.exit("gh: HTTP 502")
     db.append({"number": len(db) + 1, "open": True, "title": arg("--title"), "createdAt": now,
@@ -106,7 +106,7 @@ def iso(dt):
 class World:
     """The repo on a fake GitHub, with a fake odds API and a clock we move."""
 
-    def __init__(self, td):
+    def __init__(self, td, rev=None):
         self.td = Path(td)
         self.offset, self.issues_file = self.td / "offset", self.td / "issues.json"
         self.offset.write_text("0")
@@ -133,15 +133,24 @@ class World:
             (self.td / "bin" / name).write_text(body)
             (self.td / "bin" / name).chmod(0o755)
         self._serve()
-        self._repo()
+        self._repo(rev)
 
-    def _repo(self):
+    def install(self, d, rev=None):
+        """Put the code under test into checkout `d`, or the code as of `rev`."""
+        if rev:
+            tar = subprocess.run(["git", "archive", rev, "scripts", "fetch_lines.py"],
+                                 cwd=REPO, check=True, capture_output=True).stdout
+            subprocess.run(["tar", "-x", "-C", str(d)], input=tar, check=True)
+        else:
+            shutil.copytree(REPO / "scripts", d / "scripts", dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copy(REPO / "fetch_lines.py", d)
+        self._patch(d)
+
+    def _repo(self, rev):
         src = self.td / "src"
         (src / "data").mkdir(parents=True)
-        shutil.copytree(REPO / "scripts", src / "scripts",
-                        ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copy(REPO / "fetch_lines.py", src)
-        self._patch(src)
+        self.install(src, rev)
         (src / ".gitignore").write_text("__pycache__/\n")
         stamps = {f"pull-lines:{m}": iso(self.now()) for m in ("h2h", "spreads", "totals")}
         self.write(src / "data/nfl.json", {"_meta": {"last_pull": stamps}, "games": []})
@@ -232,6 +241,20 @@ class World:
         """How many times `text` was posted under `label`, in bodies and comments."""
         return sum(b.count(text) for i in self.issues(label, open_only=False)
                    for b in [i["body"], *(c["body"] for c in i["comments"])])
+
+    def close_by_hand(self, label):
+        """Brady deals with an issue. It must not come back."""
+        db = json.loads(self.issues_file.read_text())
+        for i in db:
+            if i["labels"][0]["name"] == label:
+                i["open"] = False
+        self.issues_file.write_text(json.dumps(db))
+
+    def reject_pushes(self):
+        hook = self.td / "origin.git/hooks/pre-receive"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
 
     @contextlib.contextmanager
     def github_down(self, how="down"):
@@ -587,12 +610,79 @@ class TestRunFailed(EndToEnd):
 
     def test_a_push_that_never_lands(self):
         self.w.game("g", 0.5)
-        hook = self.w.td / "origin.git/hooks/pre-receive"
-        hook.parent.mkdir(exist_ok=True)
-        hook.write_text("#!/bin/sh\nexit 1\n")
-        hook.chmod(0o755)
+        self.w.reject_pushes()
         self.assertNotEqual(self.w.snipe(), 0)
         self.assertEqual(self.w.open_labels(), {SNIPE_FAILED})
+
+    def test_a_state_push_that_never_lands(self):
+        """Nothing is due, but the push carries kickoffs, misses and the opener."""
+        self.w.game("late", -0.5)
+        self.w.game("g", 5, home="X", away="Y")
+        self.w.reject_pushes()
+        start = self.w.now()
+        self.assertEqual(self.w.snipe(), 1, self.w.log[-1500:])
+        self.assertLess(self.w.now() - start, timedelta(minutes=10),
+                        "sat on a failing push until the next snipe")
+        self.assertEqual(self.w.open_labels(), {SNIPE_FAILED, MISSED})
+        for _ in range(2):
+            self.w.snipe(NO_POLL="true")
+        self.assertIn(SNIPE_FAILED, self.w.open_labels())
+        self.assertEqual(self.w.pages(MISSED, "`late`"), 1, "repeated every run")
+
+    def test_a_replay_that_crashes(self):
+        """It used to be ignored, and the run then ended green with the mark lost."""
+        self.w.game("g", 0.5)
+        self.w.snipe(DRY_RUN="true")        # saves the kickoff, so the snipe's own
+        job = self.w.checkout()             # push is the one that gets rejected
+        self.w.on_main(lambda d: (d / "scripts/replay_outputs.py").write_text("raise KeyError\n"))
+        self.assertNotEqual(self.w.snipe(job=job), 0)
+        self.assertEqual(self.w.open_labels(), {SNIPE_FAILED})
+
+    def test_a_run_stopped_by_a_dead_key_does_not_count_as_clean(self):
+        self.w.game("g", 0.5)
+        self.w.odds_mode = "500"
+        self.w.snipe()
+        self.w.odds_mode, self.w.mode = None, "invalid"
+        self.w.snipe()
+        self.assertEqual(self.w.open_labels(), {SNIPE_FAILED, KEY_ALARM})
+
+    def test_a_request_that_may_have_been_charged_is_not_repeated(self):
+        self.w.game("g", 0.5)
+        self.w.odds_mode = "drop"
+        self.assertEqual(self.w.snipe(), 1)
+        self.assertEqual(self.w.hits.count("odds"), 1)
+        self.assertEqual(self.w.open_labels(), {SNIPE_FAILED})
+
+    def test_which_requests_were_never_sent(self):
+        import fetch_lines
+        import requests
+        with self.assertRaises(requests.ConnectionError) as c:
+            requests.get("http://127.0.0.1:1/", timeout=5)
+        self.assertTrue(fetch_lines.never_sent(c.exception), "refused: safe to repeat")
+        self.assertTrue(fetch_lines.never_sent(requests.ConnectTimeout()))
+        for e in (requests.ReadTimeout(), requests.exceptions.ChunkedEncodingError(),
+                  requests.ConnectionError("read timed out"), requests.ConnectionError()):
+            self.assertFalse(fetch_lines.never_sent(e), repr(e))
+
+    def test_an_unposted_ledger_alarm_is_posted_later(self):
+        """It is raised once, so if GitHub refuses it nothing else would repeat it."""
+        job, tmp = self.w.checkout(), self.w.tmp()
+        self.w.write(tmp / "a.json", [{"label": LEDGER, "title": "t", "body": "file ONE",
+                                       "throttle_hours": 0, "auto_close": False}])
+        route = (f"python3 scripts/alarm.py --from-file {tmp}/%s --carry {tmp}/carry "
+                 f"--routed-out {tmp}/r")
+        with self.w.github_down("nocreate"):
+            self.w.bash(route % "a.json", job, tmp)
+        self.assertEqual(json.loads((tmp / "r").read_text()), [])
+        for _ in range(2):
+            self.w.bash(route % "nothing.json", job, tmp)
+        self.assertEqual(self.w.pages(LEDGER, "file ONE"), 1)
+        self.assertFalse((tmp / "carry").exists())
+
+    def test_a_failed_push_is_not_explained_by_the_ledger_alarm(self):
+        reason = step("pull-lines", name="Alarm if this run failed")["env"]["REASON"]
+        self.assertIn("steps.commit.outcome != 'failure' &&", reason)
+        self.assertIn("git push", step("pull-lines", id="commit")["run"])
 
     def test_a_ledger_failure_opens_only_its_own_issue(self):
         self.w.game("g", 0.5)
@@ -658,6 +748,8 @@ class TestMissedDuringOutage(EndToEnd):
         self.w.snipe(NO_POLL="true")
         queued = self.w.checkout()
         self.dead_key(24 * 20, every=24 * 5)
+        self.recover(1)
+        self.w.close_by_hand(MISSED)
         self.recover()
         self.w.snipe(job=queued, NO_POLL="true")
         self.assertEqual(self.w.pages(MISSED, "`g`"), 1)
@@ -674,6 +766,7 @@ class TestMissedDuringOutage(EndToEnd):
         self.w.on_main(lambda d: (d / "unrelated").write_text("x"))
         self.w.snipe(job=behind, NO_POLL="true")
         self.assertIn("[replay]", self.w.log)
+        self.w.close_by_hand(MISSED)
         self.recover()
         self.assertEqual(self.w.pages(MISSED, "`g`"), 1)
 
@@ -683,6 +776,7 @@ class TestMissedDuringOutage(EndToEnd):
         self.dead_key(12, every=4)
         queued = self.w.checkout()
         self.w.snipe(NO_POLL="true")
+        self.w.close_by_hand(MISSED)
         self.w.snipe(job=queued, NO_POLL="true")
         self.assertEqual(self.w.pages(MISSED, "`g`"), 1)
 
@@ -704,6 +798,18 @@ class TestMissedDuringOutage(EndToEnd):
         g["commence_time"] = iso(self.w.now() + timedelta(hours=6))
         self.dead_key(12, every=4)
         self.recover()
+        self.assertEqual(self.w.pages(MISSED, "`g`"), 1)
+
+    def test_a_pull_that_lands_after_kickoff_is_a_miss_not_a_close(self):
+        self.w.game("g", 0.1)
+
+        def slow(kind):
+            if kind == "odds":
+                self.w.advance(minutes=10)
+        self.w.script = slow
+        self.w.snipe()
+        self.assertEqual(self.w.hits.count("odds"), 1)
+        self.assertNotIn("g", self.w.state()["sniped"])
         self.assertEqual(self.w.pages(MISSED, "`g`"), 1)
 
     def test_a_captured_close_is_never_a_miss(self):
@@ -804,12 +910,28 @@ class TestReplayKeepsEverything(EndToEnd):
                          ({"g"}, {"m"}, {"later"}))
 
 
+class TestRehearsal(EndToEnd):
+
+    def test_a_rejected_push_never_marks_a_real_close(self):
+        """Its marks used to be replayed into the real file, and its own check passed."""
+        self.w.game("g", 0.5)
+        job = self.w.checkout()
+        self.w.on_main(lambda d: (d / "unrelated").write_text("x"))
+        self.w.snipe(job=job, TEST_MODE="true", PRACTICE="true", NO_POLL="true")
+        self.assertIn("[replay]", self.w.log)
+        self.assertIn("odds", self.w.hits)
+        self.assertEqual(self.w.state()["sniped"], {})
+
+
+OLD = "9b96b34"           # main just before this change
+
+
 class TestOldLoopNewScripts(EndToEnd):
     """A job running when this merges keeps its old loop but resets onto the new
     scripts at its next rejected push. The loop is the one from before the change."""
 
     def old_loop(self):
-        r = subprocess.run(["git", "show", "9b96b34:.github/workflows/snipe-closes.yml"],
+        r = subprocess.run(["git", "show", OLD + ":.github/workflows/snipe-closes.yml"],
                            cwd=REPO, capture_output=True, text=True)
         if r.returncode:
             self.skipTest("the pre-change commit is not in this clone")
@@ -820,8 +942,42 @@ class TestOldLoopNewScripts(EndToEnd):
         self.w.game("g", 0.5)
         self.assertEqual(self.w.snipe(script=self.old_loop()), 0, self.w.log[-2000:])
         self.assertIn("g", self.w.state()["sniped"])
+        self.w.close_by_hand(MISSED)
         self.w.snipe(script=self.old_loop())
         self.assertEqual(self.w.pages(MISSED, "`late`"), 1)
+
+    def transition(self, missed):
+        """All old at first: loop, scripts, push script. Main gains the new ones while
+        it works, so its first push is rejected and it carries on with new scripts."""
+        script = self.old_loop()
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        w = World(td.name, rev=OLD)
+        self.addCleanup(w.server.server_close)
+        self.addCleanup(w.server.shutdown)
+        if missed:
+            w.game("late", -0.5, home="X", away="Y")
+        fired = {"last_sunday_kickoff": iso(w.now()), "fire_at": iso(w.now()), "games": 1}
+        w.on_main(lambda d: w.write(d / "data/sniped.json", {
+            "sniped": {"old": {"commence_time": iso(w.now()), "sniped_at": iso(w.now())}},
+            "opener": {"2026-W01": fired}}))
+        job = w.checkout()
+        w.on_main(w.install)
+        self.assertFalse((job / "scripts/odds_api.py").exists())
+        self.assertEqual(w.snipe(job=job, script=script), 0, w.log[-2500:])
+        self.assertTrue((job / "scripts/odds_api.py").exists(), "never reset")
+        for _ in range(2):
+            w.snipe(script=script)
+        self.assertEqual(w.hits.count("odds"), 1, "the opener fired twice: 3 credits")
+        self.assertIn("triggered_at", w.state()["opener"]["2026-W01"])
+        self.assertIn("old", w.state()["sniped"])
+        return w
+
+    def test_this_merge_rejects_its_opener_push(self):
+        self.transition(missed=False)
+
+    def test_this_merge_rejects_its_missed_close_push(self):
+        self.assertEqual(self.transition(missed=True).pages(MISSED, "`late`"), 1)
 
     def test_a_dead_key_or_outage_ends_it_cleanly(self):
         for mode in ("invalid", "500"):

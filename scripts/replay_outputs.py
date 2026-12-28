@@ -16,8 +16,8 @@ textually. Each file gets the rule that is actually correct for it:
   sniped.json     MERGED map by map (close_gate.merge_docs). A game either had its
                   close captured or it did not, and both sides' knowledge is
                   additive: snipes, reported misses, fired openers and saved
-                  kickoffs all survive. --state replays the whole file; --ids is
-                  the older form, snipes only.
+                  kickoffs all survive. Ours is read from ORIG_HEAD, the commit
+                  the reset abandoned. --ids is the older form, snipes only.
 
   nfl.json        NEWEST WINS on _meta.fetched_at. NOT "ours wins": a slow run
                   replaying onto a newer origin would roll the file backwards and
@@ -33,7 +33,7 @@ textually. Each file gets the rule that is actually correct for it:
 
 import argparse
 import json
-import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -86,11 +86,20 @@ def replay_ids(ids_file, dest):
     return added, f"union: {added} new, {len(sniped)} tracked"
 
 
-def replay_state(state_file, dest):
-    """Merge our whole state file into whatever is there."""
-    if not isinstance(_load(state_file, None), dict):
-        return "sniped.json: nothing saved to replay"
-    merged = merge_docs(load_doc(state_file), load_doc(dest))
+def replay_state(dest, ref="ORIG_HEAD"):
+    """Merge the state file from the commit `git reset --hard` just abandoned.
+
+    Read from git, not from a file the caller saved, so it also works for a sniper
+    whose loop and push script predate this one.
+    """
+    r = subprocess.run(["git", "show", f"{ref}:data/sniped.json"], cwd=REPO,
+                       capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        return f"sniped.json: no {ref} to replay"
+    theirs = load_doc(dest)
+    merged = merge_docs(json.loads(r.stdout), theirs)
+    if merged == theirs:
+        return "sniped.json: origin already has everything of ours"
     save_state(dest, **merged)
     return ("sniped.json: merged — " +
             ", ".join(f"{len(v)} {k}" for k, v in merged.items()))
@@ -140,7 +149,6 @@ def main():
     # it would lose that run's sniped.json. Its rows are in Postgres already.
     ap.add_argument("--rows", help=argparse.SUPPRESS)
     ap.add_argument("--ids", help="this run's sniped game_ids (.json)")
-    ap.add_argument("--state", help="this run's whole sniped.json")
     ap.add_argument("--nfl", help="this run's nfl.json")
     ap.add_argument("--usage", help="this run's usage.json")
     ap.add_argument("--data-dir", default="data",
@@ -154,9 +162,8 @@ def main():
     if args.ids:
         n, msg = replay_ids(args.ids, d / "sniped.json")
         print(f"[replay] sniped.json: {msg}", file=sys.stderr)
-    if args.state:
-        print(f"[replay] {replay_state(args.state, d / 'sniped.json')}",
-              file=sys.stderr)
+    if args.data_dir == ap.get_default("data_dir"):
+        print(f"[replay] {replay_state(REPO / 'data/sniped.json')}", file=sys.stderr)
     if args.nfl:
         print(f"[replay] {replay_newest(args.nfl, d / 'nfl.json', 'fetched_at')}",
               file=sys.stderr)

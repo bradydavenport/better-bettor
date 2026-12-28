@@ -222,8 +222,11 @@ def load_state_ref(ref):
     """
     import subprocess
     try:
-        subprocess.run(["git", "fetch", "-q", "origin"], capture_output=True,
-                       timeout=60)
+        f = subprocess.run(["git", "fetch", "-q", "origin"], capture_output=True,
+                           timeout=60)
+        if f.returncode != 0:
+            print("::warning::could not fetch origin; using the last copy of the snipe "
+                  "state this job has")
         r = subprocess.run(["git", "show", ref], capture_output=True, text=True,
                            timeout=60)
         doc = json.loads(r.stdout) if r.returncode == 0 else {}
@@ -774,9 +777,11 @@ def schedule_failed(err, args, now, alarms):
         print(f"::error::close gate: {err.what}")
         set_output("keep_polling", "false")
         if err.kind == odds_api.CREDITS:
+            set_output("alarm", odds_api.ALARM_CREDITS)
             alarms.append(odds_api.credits_alarm(err.what))
             alarms.append(odds_api.clear(odds_api.ALARM_KEY))
         else:
+            set_output("alarm", odds_api.ALARM_KEY)
             alarms.append(odds_api.key_alarm(err))
         if err.kind != odds_api.KEY_MISSING:         # they answered
             alarms.append(odds_api.clear(odds_api.ALARM_DOWN))
@@ -959,8 +964,19 @@ def run(args, now, alarms):
     if args.mark_opener:
         return mark_opener(args, now)
     if args.mark and args.captured:
-        return mark_sniped(args, now, json.loads(Path(args.captured).read_text()),
-                           args.horizon, load_state(args.state))
+        # By when the prices were fetched: a retry can carry a pull past kickoff, and
+        # an in-play line is not a close. Left unmarked, the game is reported missed.
+        try:
+            at = _parse(json.loads(Path(args.nfl).read_text())["_meta"]["fetched_at"])
+        except (OSError, ValueError, KeyError, TypeError):
+            at = None
+        games = json.loads(Path(args.captured).read_text())
+        ok = [e for e in games if _parse(e["commence_time"]) > (at or now)]
+        for e in games:
+            if e not in ok:
+                print(f"::warning::{_matchup(e)} kicked off before this pull; not "
+                      f"marked as captured")
+        return mark_sniped(args, now, ok, args.horizon, load_state(args.state))
 
     # FIRST, before anything that can fail or return early. It reads one file and is
     # independent of /events — so an upstream outage, a missing API key or a closed
@@ -1117,6 +1133,7 @@ def run(args, now, alarms):
             f"event, not a condition, so it never 'recovers'. Each game is "
             f"reported once._",
             throttle_hours=0, auto_close=False))
+        alarms[-1]["once_per"] = [f"`{e.get('id')}`" for e, _ in fresh]
         pending = {e["id"]: {"commence_time": e.get("commence_time"),
                              "matchup": _matchup(e)} for e, _ in fresh}
         if args.missed_out:

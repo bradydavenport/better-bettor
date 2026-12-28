@@ -131,6 +131,7 @@ jobs:
       # limiter refusing it, --status, --self-test-limiter — cannot reach `git add`
       # at all, on top of having written nothing.
       - name: Commit if changed
+        id: commit
         if: steps.pull.outputs.pulled == 'true'
         run: |
           git config user.name  "github-actions[bot]"
@@ -189,7 +190,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ALARM_ASSIGNEE: ${{ github.repository_owner }}
           STATUS: ${{ job.status }}
-          REASON: ${{ steps.pull.outputs.alarm }}
+          # A failed push is a second fault, which the pull's own alarm doesn't cover.
+          REASON: ${{ steps.commit.outcome != 'failure' && steps.pull.outputs.alarm || '' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python3 scripts/run_alarm.py --workflow pull-lines --status "$STATUS" \

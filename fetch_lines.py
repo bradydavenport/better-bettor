@@ -571,6 +571,13 @@ assert len(LOGGED_BOOKS) <= 10, "over 10 books doubles the credit cost per pull"
 # --------------------------------------------------------------------------- #
 
 
+def never_sent(e):
+    """True when a requests error means no connection was made at all."""
+    reason = getattr(e.args[0] if e.args else None, "reason", None)
+    return isinstance(e, requests.ConnectTimeout) or \
+        type(reason).__name__ in ("NewConnectionError", "NameResolutionError")
+
+
 class TheOddsAPIAdapter:
     """The Odds API v4 — https://the-odds-api.com/liveapi/guides/v4/
 
@@ -618,7 +625,8 @@ class TheOddsAPIAdapter:
     def _request(url, params):
         """GET, or ApiError. Outages and a rejected key are tried again briefly.
 
-        Not after a read timeout: that request may have been served and charged.
+        Only when the API refused or was never reached. Once a request has gone out
+        and no whole reply came back, it may have been served and charged.
         """
         for attempt in range(len(API_RETRY_DELAYS) + 1):
             again = True
@@ -631,8 +639,9 @@ class TheOddsAPIAdapter:
                 err = odds_api.from_response(r.status_code, r.text)
                 again = err.kind == odds_api.DOWN or err.kind in odds_api.KEY_KINDS
             except requests.RequestException as e:
-                err = odds_api.from_exception(e)
-                again = not isinstance(e, requests.ReadTimeout)
+                again = never_sent(e)
+                err = odds_api.from_exception(
+                    e, odds_api.DOWN if again else odds_api.MAYBE_CHARGED)
             if not again or attempt == len(API_RETRY_DELAYS):
                 raise err from None
             print(f"[warn] {err.what}; trying again", file=sys.stderr)
@@ -1234,7 +1243,6 @@ def main():
             (lambda: coverage_baselines(sport_key)) if use_db else (lambda: ({}, 0)))
         if db_alarm:
             cov_alarms.append(db_alarm)
-            set_output("alarm", db_alarm["label"])
         cov_alarms += [odds_api.clear(odds_api.ALARM_KEY),
                        odds_api.clear(odds_api.ALARM_CREDITS)]
         write_alarms(args.alarms_out, cov_alarms)
@@ -1333,6 +1341,7 @@ def main():
     if not ledger_ok:
         print("[fatal] this pull did not reach Postgres; everything else was "
               "written", file=sys.stderr)
+        set_output("alarm", "alarm:db-write")
         sys.exit(EXIT_LEDGER_FAILED)
 
 

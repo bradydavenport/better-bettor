@@ -24,13 +24,16 @@ for attempt in 1 2 3; do
     exit 0
   fi
   git reset --hard origin/main
+  # sniped.json needs no argument: replay_outputs.py takes it from the commit the
+  # reset just left. That is what we tried to push, and nothing else: a rehearsal's
+  # scratch marks were never committed, so they cannot leak into the real file.
   ARGS=()
-  [ -f "$OUT/sniped_ids.json" ] && ARGS+=(--ids   "$OUT/sniped_ids.json")
-  [ -f "$OUT/state.json"      ] && ARGS+=(--state "$OUT/state.json")
   [ -f "$OUT/nfl.json"        ] && ARGS+=(--nfl   "$OUT/nfl.json")
   [ -f "$OUT/usage.json"      ] && ARGS+=(--usage "$OUT/usage.json")
-  if [ ${#ARGS[@]} -gt 0 ]; then
-    python3 scripts/replay_outputs.py "${ARGS[@]}"
+  # ${ARGS[@]+...}: an empty array is "unbound" to set -u in older bash.
+  if ! python3 scripts/replay_outputs.py ${ARGS[@]+"${ARGS[@]}"}; then
+    echo "::error::the replay failed; not pushing a partial result"
+    exit 1
   fi
   git add data/nfl.json data/usage.json data/sniped.json 2>/dev/null || true
   if git diff --cached --quiet; then
@@ -39,5 +42,6 @@ for attempt in 1 2 3; do
   fi
   git commit -q -m "$MSG (replay $attempt)"
 done
+cp data/sniped.json "$OUT/" 2>/dev/null || true
 echo "::error::could not push after 3 attempts; this run's outputs are in the uploaded artifact"
 exit 1

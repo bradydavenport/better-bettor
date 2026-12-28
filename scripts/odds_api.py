@@ -24,6 +24,7 @@ KEY_REJECTED = "key_rejected"          # a 401/403 with no code we recognise
 CREDITS = "credits"
 DOWN = "down"                          # outage, rate limit, unreadable reply
 BAD_REQUEST = "bad_request"            # any other 4xx: ours to fix, not a blip
+MAYBE_CHARGED = "maybe_charged"        # sent, no reply: don't pay again on a hunch
 
 KEY_KINDS = {KEY_MISSING, KEY_INVALID, KEY_DEACTIVATED, KEY_REJECTED}
 
@@ -66,9 +67,9 @@ def from_response(status, body):
     return ApiError(BAD_REQUEST, f"HTTP {status}")
 
 
-def from_exception(e):
+def from_exception(e, kind=DOWN):
     """The ApiError for a call that got no usable reply. Only the type is kept."""
-    return ApiError(DOWN, f"no usable reply ({type(e).__name__})")
+    return ApiError(kind, f"no usable reply ({type(e).__name__})")
 
 
 def record(label, title, body, state="firing"):
