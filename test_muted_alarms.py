@@ -14,6 +14,7 @@ import contextlib
 import http.server
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -27,7 +28,7 @@ import yaml
 
 from fetch_lines import LOGGED_BOOKS
 from scripts import close_gate as gate
-from scripts import odds_api, run_alarm
+from scripts import alarm, odds_api, run_alarm
 
 REPO = Path(__file__).resolve().parent
 KEY = "k3y-that-must-not-leak"
@@ -679,11 +680,6 @@ class TestRunFailed(EndToEnd):
         self.assertEqual(self.w.pages(LEDGER, "file ONE"), 1)
         self.assertFalse((tmp / "carry").exists())
 
-    def test_a_failed_push_is_not_explained_by_the_ledger_alarm(self):
-        reason = step("pull-lines", name="Alarm if this run failed")["env"]["REASON"]
-        self.assertIn("steps.commit.outcome != 'failure' &&", reason)
-        self.assertIn("git push", step("pull-lines", id="commit")["run"])
-
     def test_a_ledger_failure_opens_only_its_own_issue(self):
         self.w.game("g", 0.5)
         self.assertEqual(self.w.snipe(TT_DB=""), 1)
@@ -711,6 +707,54 @@ class TestRunFailed(EndToEnd):
             last = workflow_steps(wf)[-1]
             self.assertEqual((last["name"], last["if"]),
                              ("Alarm if this run failed", "always()"))
+
+    def reason(self, wf, **steps):
+        """Evaluate the last step's REASON expression for these step results."""
+        expr = step(wf, name="Alarm if this run failed")["env"]["REASON"]
+        expr = expr.removeprefix("${{").removesuffix("}}").strip()
+        expr = re.sub(r"steps\.(\w+)\.(?:outputs\.)?(\w+)", r"S['\1'].get('\2', '')", expr)
+        return eval(expr.replace("&&", "and").replace("||", "or"), {"S": steps})
+
+    def test_an_alarm_explains_only_its_own_fault(self):
+        ok, bad, skip = {"outcome": "success"}, {"outcome": "failure"}, {"outcome": "skipped"}
+        db = {"alarm": LEDGER, "pulled": "true"}
+        refused = {"alarm": KEY_ALARM, "pulled": "false"}
+        for want, upload, commit, pull in (
+                (LEDGER, ok, ok, db), ("", ok, bad, db), ("", bad, skip, db),
+                ("", ok, skip, db), (KEY_ALARM, ok, skip, refused),
+                ("", bad, skip, refused)):
+            self.assertEqual(self.reason("pull-lines", upload=upload, commit=commit,
+                                         pull=pull), want, (upload, commit, pull))
+        self.assertEqual(self.reason("snipe-closes", upload=ok, snipe={"reason": LEDGER}), LEDGER)
+        self.assertEqual(self.reason("snipe-closes", upload=bad, snipe={"reason": LEDGER}), "")
+
+    def test_a_ledger_failure_does_not_hide_a_state_push_failure(self):
+        self.w.game("g", 0.5)
+
+        def later(kind):
+            if kind == "events" and "odds" in self.w.hits and len(self.w.games) == 1:
+                self.w.game("new", 100, home="X", away="Y")
+                self.w.reject_pushes()
+        self.w.script = later
+        self.assertEqual(self.w.snipe(TT_DB=""), 1)
+        self.assertEqual(self.w.open_labels(), {LEDGER, SNIPE_FAILED}, self.w.log[-1500:])
+
+    def test_a_crashing_replay_of_the_state_push_keeps_failing(self):
+        self.w.game("g", 5)
+        job = self.w.checkout()
+        self.w.on_main(lambda d: (d / "scripts/replay_outputs.py").write_text("raise KeyError\n"))
+        start = self.w.now()
+        self.assertEqual(self.w.snipe(job=job), 1)
+        self.assertLess(self.w.now() - start, timedelta(minutes=10))
+        self.assertEqual(self.w.open_labels(), {SNIPE_FAILED})
+
+    def test_a_slow_github_does_not_get_two_issues(self):
+        gh = alarm.Gh(assignee="someone")
+        with mock.patch.object(alarm.subprocess, "run",
+                               side_effect=subprocess.TimeoutExpired("gh", 60)) as run:
+            with self.assertRaises(alarm.GhError):
+                gh.create_issue("t", "b", "l")
+        self.assertEqual(run.call_count, 1)
 
 
 class TestMissedDuringOutage(EndToEnd):

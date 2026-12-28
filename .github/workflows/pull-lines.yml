@@ -119,6 +119,7 @@ jobs:
       # Before any push attempt, so a total push failure is still recoverable.
       # Also carries unwritten/, the only copy of rows Postgres did not take.
       - name: Upload outputs as an artifact
+        id: upload
         if: always() && steps.pull.outcome != 'skipped'
         uses: actions/upload-artifact@v7
         with:
@@ -190,8 +191,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ALARM_ASSIGNEE: ${{ github.repository_owner }}
           STATUS: ${{ job.status }}
-          # A failed push is a second fault, which the pull's own alarm doesn't cover.
-          REASON: ${{ steps.commit.outcome != 'failure' && steps.pull.outputs.alarm || '' }}
+          # The pull's own alarm explains only the pull. A failed upload (it held the
+          # rows Postgres didn't take) or lines never committed is a second fault.
+          REASON: ${{ steps.upload.outcome != 'failure' && (steps.commit.outcome == 'success' || steps.pull.outputs.pulled != 'true') && steps.pull.outputs.alarm || '' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python3 scripts/run_alarm.py --workflow pull-lines --status "$STATUS" \

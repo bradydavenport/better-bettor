@@ -132,7 +132,17 @@ jobs:
           POSTED="$RUNNER_TEMP/posted.txt"      # every alarm label that reached an issue
           # The last step alarms on any failed run, unless the alarm named here
           # already explains it. So every deliberate exit says which, or none.
-          finish() { echo "reason=$2" >> "$GITHUB_OUTPUT"; exit "$1"; }
+          finish() {
+            # An alarm explains only its own fault. State that never reached main, or
+            # an alarm still waiting to be posted, is a second one: fail and say so.
+            if [ "$UNPUSHED" != 0 ] || [ -s "$CARRY" ]; then
+              echo "::error::snipe state not on main (or an alarm not posted) when the run ended"
+              if [ "$1" = 0 ]; then set -- 1; fi
+              set -- "$1" ""
+            fi
+            echo "reason=$2" >> "$GITHUB_OUTPUT"
+            exit "$1"
+          }
           one_shot() { [ "$NO_POLL" = "true" ] || [ "$DRY_RUN" = "true" ]; }
           while :; do
             NOW=$(date -u +%s)
@@ -323,12 +333,7 @@ jobs:
           echo "completed with $PULLS pull(s)"
           if [ "$LEDGER_FAILURES" -gt 0 ]; then
             echo "::error::$LEDGER_FAILURES pull(s) did NOT reach Postgres. Their rows are in this run's artifact under unwritten/ — see the alarm:db-write issue."
-            # A record still in CARRY never reached its issue, so it explains nothing.
-            finish 1 "$([ -s "$CARRY" ] || echo alarm:db-write)"
-          fi
-          if [ "$UNPUSHED" != 0 ]; then
-            echo "::error::the snipe state never reached main"
-            finish 1 ""
+            finish 1 alarm:db-write
           fi
           finish 0 "$BLOCKED"
 
@@ -345,6 +350,7 @@ jobs:
           fi
 
       - name: Upload this run's outputs
+        id: upload
         # Not gated on hashFiles(): it only sees the workspace, so a check on
         # runner.temp was always empty and this step never once ran.
         if: always()
@@ -363,7 +369,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ALARM_ASSIGNEE: ${{ github.repository_owner }}
           STATUS: ${{ job.status }}
-          REASON: ${{ steps.snipe.outputs.reason }}
+          # A failed upload is a second fault: it held the rows Postgres didn't take.
+          REASON: ${{ steps.upload.outcome != 'failure' && steps.snipe.outputs.reason || '' }}
           PRACTICE: ${{ github.event.inputs.test_mode == 'true' || github.event.inputs.dry_run == 'true' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |

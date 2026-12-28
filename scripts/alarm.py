@@ -136,7 +136,7 @@ class Gh:
             r = subprocess.run(cmd, input=stdin, capture_output=True, text=True,
                                timeout=60)
         except subprocess.TimeoutExpired:
-            raise GhError(f"{' '.join(cmd[:3])} timed out")
+            raise GhTimeout(f"{' '.join(cmd[:3])} timed out")
         except OSError as e:
             # gh missing or not executable. A GhError here is handled the same as
             # any other gh failure: warn, route nothing, exit 0.
@@ -189,6 +189,8 @@ class Gh:
             try:
                 out = self._run(args + ["--assignee", self.assignee],
                                 stdin=body, mutating=True)
+            except GhTimeout:
+                raise          # it may have been created; a second try could double it
             except GhError as e:
                 # gh refuses an assignee who is not an assignable collaborator.
                 # An un-assigned alarm still beats no alarm, so fall back rather
@@ -210,6 +212,10 @@ class Gh:
 
 class GhError(RuntimeError):
     pass
+
+
+class GhTimeout(GhError):
+    """No answer. Unlike any other failure, the request may have gone through."""
 
 
 def find_open(issues, label):
