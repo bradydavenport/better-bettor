@@ -222,6 +222,12 @@ jobs:
               fi
             fi
 
+            # Its count of paid pulls lives in that state, and nothing else ends it.
+            if [ "$REASON" = "opener" ] && [ "$UNPUSHED" != 0 ]; then
+              echo "::warning::no opener pull while the snipe state can't be saved to main"
+              PULL=false
+            fi
+
             if [ "$PULL" = "true" ] && [ "$DRY_RUN" != "true" ]; then
               echo "::group::pull $((PULLS + 1)) — reason=$REASON ${OWEEK:+week=$OWEEK} ${COUNT:+$COUNT game(s) through $HORIZON}"
               # writer=opener for an opener pull, so "every snipe-closes row is a
@@ -260,11 +266,16 @@ jobs:
                 fi
                 sleep 60
                 continue
-              elif [ "$RC" != 0 ] && [ "$RC" != 6 ]; then
-                finish "$RC" "$WHY"
+              elif [ "$RC" != 0 ] && [ "$RC" != 6 ] && [ ! -s "$RUNNER_TEMP/reply.json" ]; then
+                finish "$RC" "$WHY"      # refused, or it died before asking: free
+              fi
+              # Any other failure once the request was out: it may have been charged.
+              LOST=()
+              if [ "$RC" != 0 ] && [ "$RC" != 3 ] && [ "$RC" != 6 ]; then
+                LOST=(--lost)
               fi
               PULL_FAILS=0
-              if [ "$RC" != 6 ] && [ "$PULLED" != "true" ]; then
+              if [ ${#LOST[@]} = 0 ] && [ "$RC" != 6 ] && [ "$PULLED" != "true" ]; then
                 # The credit limiter refused. Marking now would record a close that
                 # was never captured, and nothing would ever report it missed.
                 echo "::endgroup::"
@@ -280,7 +291,8 @@ jobs:
               # What came back decides what is marked: a close or an opener missing
               # something is pulled again later instead.
               MARK=(--state "$STATE" "${STATE_REF_ARGS[@]}" --no-deadman
-                    --captured "$RUNNER_TEMP/captured.json" --reply "$RUNNER_TEMP/reply.json"
+                    --captured "$RUNNER_TEMP/captured.json"
+                    --reply "$RUNNER_TEMP/reply.json" "${LOST[@]}"
                     --alarms-out "$RUNNER_TEMP/mark-alarms.json")
               if [ "$REASON" = "opener" ]; then
                 # --mark-opener ONLY. Marking these games sniped would make the
@@ -293,6 +305,20 @@ jobs:
               # judges scratch state and must not page anyone about it.
               if [ "$TEST_MODE" != "true" ]; then
                 route "$RUNNER_TEMP/mark-alarms.json" "$RUNNER_TEMP/mark-routed.json"
+              fi
+
+              # Save the count, then fail as before. The next run waits its 10 minutes.
+              if [ ${#LOST[@]} != 0 ]; then
+                echo "::endgroup::"
+                if [ "$TEST_MODE" != "true" ] && ! git diff --quiet -- data/sniped.json; then
+                  git add data/sniped.json
+                  git commit -q -m "data: a paid pull whose reply was lost"
+                  UNPUSHED=1
+                  if bash scripts/push_with_replay.sh "data: a paid pull whose reply was lost"; then
+                    UNPUSHED=0
+                  fi
+                fi
+                finish "$RC" "$WHY"
               fi
 
               # 6 = a good reply with no games in it. nfl.json was not touched, so

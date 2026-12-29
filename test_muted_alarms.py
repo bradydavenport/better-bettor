@@ -197,7 +197,8 @@ class World:
                 until = urllib.parse.parse_qs(self.path.partition("?")[2]).get(
                     "commenceTimeTo", [None])[0]
                 code, body = REPLIES.get(mode) or (200, world.listed(kind == "odds", until))
-                cost = 3 if kind == "odds" and body else 0      # no games: no charge
+                # no games, or an error: no charge
+                cost = 3 if kind == "odds" and body and code == 200 else 0
                 world.credits += cost
                 raw = (body if isinstance(body, str) else json.dumps(body)).encode()
                 self.send_response(code)

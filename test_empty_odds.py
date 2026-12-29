@@ -354,6 +354,72 @@ class TestCloses(Odds):
         self.assertEqual(self.w.open_labels(), {SNIPE_FAILED})
 
 
+class TestNeverMoreThanThree(Odds):
+    """One game is paid for at most 3 times per kickoff, whatever goes wrong."""
+
+    def rounds(self, n=12, minutes=4):
+        for _ in range(n):
+            self.w.snipe()
+            self.w.advance(minutes=minutes)
+
+    def test_a_kickoff_that_flips_back_and_forth(self):
+        g = self.w.game("g", 0.7)
+        base = gate._parse(g["commence_time"])
+        self.w.odds = drop("g", "pinnacle")
+        flip = {"n": 0}
+
+        def script(kind):
+            if kind == "events":
+                flip["n"] += 1
+                g["commence_time"] = iso(base + timedelta(minutes=16 * (flip["n"] % 2)))
+            return "500" if self.w.credits > 40 else None
+        self.w.script = script
+        at = self.times()
+        self.w.snipe()
+        self.assertLessEqual(len(at), 6, "two kickoffs, three each")
+        self.assertTrue(all(b - a >= 10 for a, b in zip(at, at[1:])), at)
+
+    def test_a_reply_that_never_arrives_is_counted(self):
+        """It may have been charged. It used to be forgotten, and paid for every run."""
+        self.w.game("g", 0.74)
+        self.w.odds_mode = "drop"
+        self.rounds()
+        self.assertEqual(self.pulls(), 3)
+        self.assertEqual(self.w.state()["tries"]["g"]["paid"], 3)
+        self.assertTrue(self.w.issues(SNIPE_FAILED, open_only=False))
+        self.assertEqual(self.w.open_labels(), {MISSED}, "a later clean run closed it")
+
+    def test_a_crash_after_paying_is_counted(self):
+        def crash(d):
+            p, line = d / "fetch_lines.py", "    # Ledger first: straight off"
+            self.assertEqual(p.read_text().count(line), 1)
+            p.write_text(p.read_text().replace(line, "    raise KeyError\n" + line))
+        self.w.on_main(crash)
+        self.w.game("g", 0.74)
+        self.rounds()
+        self.assertEqual((self.pulls(), self.w.credits), (3, 9))
+        self.assertNotIn("g", self.w.state()["sniped"], "its rows never reached Postgres")
+
+    def test_a_pull_that_lands_after_kickoff_is_counted(self):
+        g = self.w.game("g", 0.1)
+        self.w.odds = drop("g", "pinnacle")
+        self.w.script = lambda kind: self.w.advance(minutes=7) if kind == "odds" else None
+        self.w.snipe(NO_POLL="true")
+        g["commence_time"] = iso(self.w.now() + timedelta(minutes=5))
+        self.w.snipe(NO_POLL="true")
+        self.assertEqual(self.pulls(), 1, "still inside the 10-minute wait")
+
+    def test_staggered_games_cost_no_more_than_their_own_pulls(self):
+        """The later game's pulls cover the earlier one again, at no extra charge."""
+        self.w.game("g", 0.74)
+        self.w.game("h", 1.07, home="X", away="Y")
+        g, h = drop("g", "pinnacle"), drop("h", "pinnacle")
+        self.w.odds = lambda games: h(g(games))
+        self.w.snipe()
+        self.assertLessEqual(self.w.credits, 18)
+        self.assertEqual({self.w.pages(MISSED, f"`{x}`") for x in "gh"}, {1})
+
+
 class TestPullLines(Odds):
 
     def seed(self):
@@ -624,6 +690,55 @@ class TestOpener(Odds):
         self.assertEqual(self.w.open_labels(), {EMPTY, OPENER})
         self.assertIn("incomplete", self.rec())
 
+    def rounds(self, n, minutes=10):
+        for _ in range(n):
+            self.w.snipe()
+            self.w.advance(minutes=minutes)
+
+    def test_replies_that_never_arrive_stop_at_three(self):
+        """Every run used to pay again, with nothing to end it: 18 credits an hour."""
+        self.sunday(self.SUN, *self.week_of(self.SUN, 14))
+        self.w.odds_mode = "drop"
+        self.rounds(8)
+        self.assertEqual(self.pulls(), 3)
+        self.assertIn("incomplete", self.rec())
+        self.assertTrue(self.w.issues(SNIPE_FAILED, open_only=False))
+        self.assertIn(OPENER, self.w.open_labels())
+
+    def test_no_opener_is_paid_for_while_nothing_can_be_saved(self):
+        self.sunday(self.SUN, *self.week_of(self.SUN, 14))
+        self.w.reject_pushes()
+        self.rounds(3)
+        self.assertEqual(self.pulls(), 0)
+        self.assertEqual(self.w.open_labels(), {SNIPE_FAILED})
+        (self.w.td / "origin.git/hooks/pre-receive").unlink()
+        self.assertEqual(self.w.snipe(), 0, self.w.log[-1500:])
+        self.assertIn("triggered_at", self.rec())
+        self.assertEqual(self.w.credits, 3)
+
+    def test_pushes_that_break_after_the_first_save_cost_one_pull(self):
+        """That pull's count is lost, so the next one must not be paid for either."""
+        self.sunday(self.SUN, *self.week_of(self.SUN, 14))
+        self.w.odds = self.only("betmgm", 2)
+        self.w.snipe(DRY_RUN="true")            # asked_at is saved, then pushes break
+        self.w.reject_pushes()
+        self.rounds(8)
+        self.assertEqual(self.pulls(), 1)
+        self.assertEqual(self.w.open_labels(), {SNIPE_FAILED})
+        self.assertIn("no opener pull while", self.w.log)
+
+    def test_an_outage_costs_nothing_and_the_opener_still_lands(self):
+        self.sunday(self.SUN, *self.week_of(self.SUN, 14))
+        self.w.odds_mode = "500"
+        self.rounds(16)                         # over two and a half hours
+        self.assertNotIn("triggered_at", self.rec())
+        self.assertEqual(self.w.credits, 0)
+        self.w.odds_mode = None
+        self.w.snipe()
+        self.assertIn("triggered_at", self.rec())
+        self.assertNotIn("incomplete", self.rec())
+        self.assertEqual(self.w.credits, 3)
+
     # ---- playoffs: the 2026 season's own calendar ---- #
 
     WILD_CARD = [datetime(2027, 1, 16, 21, 30, tzinfo=timezone.utc) + timedelta(hours=h)
@@ -713,6 +828,14 @@ class TestMergeTries(unittest.TestCase):
                                "commence_time": "2026-12-27T21:00:00Z"}}}
         for got in (gate.merge_docs(old, new), gate.merge_docs(new, old)):
             self.assertEqual(got["tries"]["g"]["paid"], 1)
+
+    def test_a_kickoff_that_moved_earlier_keeps_the_later_ones_count(self):
+        a = {"tries": {"g": {"paid": 1, "last_at": "2027-01-10T17:30:00Z",
+                             "commence_time": "2027-01-10T18:16:00Z"}}}
+        b = {"tries": {"g": {"paid": 3, "last_at": "2027-01-10T17:40:00Z",
+                             "commence_time": "2027-01-10T18:00:00Z"}}}
+        for got in (gate.merge_docs(a, b), gate.merge_docs(b, a)):
+            self.assertEqual(got["tries"]["g"], a["tries"]["g"])
 
     def test_a_reported_miss_settles_only_its_own_kickoff(self):
         early, late = ({"commence_time": f"2026-12-27T{h}:00:00Z", "reported_at": r}

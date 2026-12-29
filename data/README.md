@@ -73,9 +73,9 @@ before kickoff, and at most 90 minutes before it.
 
 - `lead_minutes` is how long before kickoff the price was seen.
 - **A game that isn't there has no close**: it hasn't kicked off, it was missed, or it
-  was delayed by half an hour or more *after* its close was captured. That last kind
-  isn't pulled again or reported; it had not happened in 192 games as of 2026-12-29. A
-  market that isn't there was never posted (`alarm:partial-close` if it was Pinnacle's).
+  was delayed by half an hour or more *after* its close was captured (a known gap, see
+  "Known items"). A market that isn't there was never posted (`alarm:partial-close` if
+  it was Pinnacle's).
 - `commence_time` is the API's latest word, which can drift by a few minutes. A game
   suspended and resumed another day would be judged by the later time.
 
@@ -194,10 +194,22 @@ game.** Otherwise:
 
 `tries` is where that count lives: `{game_id: {commence_time, matchup, paid, last_at,
 pinnacle, other_books}}`, and `opener:<week>` for an opener. It is saved so a new run
-can't start the count again; if pushes keep failing, that run goes red and the next one
-does start again. If the kickoff moves 15 minutes or more, the count starts over. An
-entry leaves once its game is captured or its opener is done, or after 14 days. A
-reported miss does **not** remove it: the kickoff can still move back ahead.
+can't start the count again. An entry leaves once its game is captured or its opener is
+done, or after 14 days. A reported miss does **not** remove it: the kickoff can still
+move back ahead. What counts:
+
+- **A pull that may have been charged counts**, even when the reply was lost, the run
+  crashed after it, or the game kicked off meanwhile. Nothing is taken from a lost reply.
+- The count starts over only when the kickoff moves **later** by 15 minutes or more, and
+  the 10-minute wait still holds. A kickoff flipping between two times gets 3 for each.
+- An opener has no kickoff to end it, so `asked_at` is saved first, every 10 minutes,
+  and **the loop won't pay for an opener until that is on `main`**.
+- The limit can still be passed if a count never reaches `main` (the runner dies between
+  paying and pushing, or pushes fail run after run) or a game is relisted under a new
+  id. A close's 45-minute window ends that after 4 or 5 pulls, and the run goes red
+  unless the runner itself was lost.
+- A later game's pull covers an earlier one that has used all of its own, at no extra
+  cost.
 
 `missed` is `{game_id: {commence_time, matchup, reported_at}}` — games whose close
 was never captured **and whose miss has already been reported**, so each is reported
@@ -276,6 +288,13 @@ it. The other way round cannot happen on `main`.
 
 ### Known items
 
+- **Known gap: a game delayed after its close was captured.** Once a game is in
+  `sniped` it is never pulled again, whatever happens to its kickoff. If the kickoff
+  then moves far enough that the captured price is more than 90 minutes before it
+  (about 30 minutes or more of delay), `true_closes` leaves the game out, and **no
+  alarm says so**. It had not happened in 192 games as of 2026-12-29. Deferred
+  deliberately, to be planned on its own: the likely fix is that a capture settles only
+  the kickoff it was for, as a reported miss already does.
 - **`pull-rosters` cron times are fixed-UTC and drift an hour at DST.**
   `0 1 * * 4` / `0 1 * * 0` were chosen as "Wed/Sat evening ET, after injury
   reports are filed": Sat 21:00 EDT becomes Sat 20:00 EST. Both are still after

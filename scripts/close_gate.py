@@ -397,8 +397,8 @@ def merge_docs(ours, theirs):
 
     def more_tries(a, b):
         ka, kb = _parse(a.get("commence_time")), _parse(b.get("commence_time"))
-        if ka and kb and not live_try(a, kb):       # one is for a kickoff that moved
-            return (a.get("last_at") or "") >= (b.get("last_at") or "")
+        if ka and kb and not (live_try(a, kb) and live_try(b, ka)):
+            return ka > kb                          # the kickoff moved between them
         return ((a.get("paid") or 0, a.get("last_at") or "")
                 >= (b.get("paid") or 0, b.get("last_at") or ""))
 
@@ -492,7 +492,7 @@ def save_state(path, sniped=_KEEP, now=None, missed=_KEEP, opener=_KEEP,
                    if (_parse(rec.get("fire_at")) or now) >= cutoff}
     kept_tries = {k: rec for k, rec in
                   open_tries(tries or {}, sniped, opener or {}).items()
-                  if (_parse(rec.get("last_at")) or now) >= cutoff}
+                  if (_parse(rec.get("last_at") or rec.get("asked_at")) or now) >= cutoff}
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps({
@@ -541,20 +541,26 @@ def save_state(path, sniped=_KEEP, now=None, missed=_KEEP, opener=_KEEP,
 
 
 def live_try(rec, kickoff):
-    """This game's tries, or None. Tries for a kickoff that has moved don't count."""
+    """This game's tries, or None once it kicks off much later than they were for.
+
+    Only LATER starts the count again. A kickoff that flips between two times would
+    otherwise be paid for afresh on every flip."""
     was = _parse((rec or {}).get("commence_time"))
-    if not was or abs((was - kickoff).total_seconds()) >= WATCH_MOVE_MIN * 60:
+    if not was or kickoff >= was + timedelta(minutes=WATCH_MOVE_MIN):
         return None
     return rec
 
 
-def resting(rec, now):
-    """True while an incomplete reply rules out another pull: just paid, or paid up."""
+def resting(rec, now, kickoff=None):
+    """True while an incomplete reply rules out another pull: just paid, or paid up.
+
+    The wait after a paid pull holds even when the kickoff has moved."""
     if not rec or not rec.get("paid"):
         return False
     last = _parse(rec.get("last_at"))
-    return rec["paid"] >= PAID_TRIES or bool(
-        last and now < last + timedelta(minutes=RETRY_MIN))
+    if last and now < last + timedelta(minutes=RETRY_MIN):
+        return True
+    return rec["paid"] >= PAID_TRIES and bool(kickoff is None or live_try(rec, kickoff))
 
 
 def decide(events, sniped, now, window_min, grace_min, tries=None):
@@ -576,7 +582,7 @@ def decide(events, sniped, now, window_min, grace_min, tries=None):
 
     due = [(e, mins, k) for e, mins, k in upcoming
            if mins <= window_min and e.get("id") not in sniped
-           and not resting(live_try(tries.get(e.get("id")), k), now)]
+           and not resting(tries.get(e.get("id")), now, k)]
     if not due:
         return [], None, missed
 
@@ -944,23 +950,25 @@ def best_book(slate, games):
 def opener_verdict(args, at, reply, tries, alarms):
     """Is this opener finished? Returns (done, why it was given up or None)."""
     slate = json.loads(Path(args.captured).read_text())
-    if not slate:
+    if not slate and not args.lost:
         print("[ok] opener check skipped: the schedule lists no later games",
               file=sys.stderr)
         return True, None
     book, n = best_book(slate, reply["games"])
     found = f"{book} has {n} of next week's {len(slate)} listed games"
-    if 2 * n >= len(slate):
+    if args.lost:
+        found = "the last pull failed before its reply could be saved"
+    elif 2 * n >= len(slate):
         print(f"[ok] opener check passed: {found}", file=sys.stderr)
         return True, None
     key = opener_key(args.mark_opener)
     old = tries.get(key) or {}
-    rec = {"first_at": old.get("first_at") or _iso(at), "last_at": _iso(at),
+    rec = {**old, "first_at": old.get("first_at") or _iso(at), "last_at": _iso(at),
            "paid": (old.get("paid") or 0) + paid_for(reply)}
     waited = (at - _parse(rec["first_at"])).total_seconds() / 60
     if rec["paid"] < PAID_TRIES and (paid_for(reply) or waited < OPENER_EMPTY_MIN):
         # An empty reply is asked again every minute: saving each would be a commit each.
-        if paid_for(reply) or not old:
+        if paid_for(reply) or not old.get("first_at"):
             tries[key] = rec
         print(f"::warning::opener incomplete: {found}. Trying again "
               f"({rec['paid']} of {PAID_TRIES} paid pulls used)")
@@ -983,6 +991,13 @@ def paid_for(reply):
     return int(bool(reply["games"] or reply["cost"]))
 
 
+def load_reply(args):
+    """What the pull brought back. With --lost, nothing, though it may have cost: its
+    lines may never have reached Postgres, so none of them can settle a close."""
+    reply = json.loads(Path(args.reply).read_text())
+    return {**reply, "games": {}, "cost": reply["cost"] or 1} if args.lost else reply
+
+
 def merged_state(args):
     """This checkout's state plus what other runs have pushed (--state-ref)."""
     state = load_doc(args.state)
@@ -995,7 +1010,7 @@ def mark_opener(args, now, alarms):
     before = dict(tries)
     rec = dict(opener.get(args.mark_opener) or {})
     if args.reply:
-        reply = json.loads(Path(args.reply).read_text())
+        reply = load_reply(args)
         done, gave_up = opener_verdict(args, _parse(reply["at"]) or now, reply, tries,
                                        alarms)
         if not done:
@@ -1042,7 +1057,7 @@ def mark_reply(args, now, games, alarms):
     some of them is recorded as partial and reported; one with none is left alone, so
     the missed-close alarm reports it once it kicks off.
     """
-    reply = json.loads(Path(args.reply).read_text())
+    reply = load_reply(args)
     if not paid_for(reply):
         # Leave the file alone too: this happens every minute, and each write would be
         # another commit.
@@ -1054,15 +1069,20 @@ def mark_reply(args, now, games, alarms):
     tries, full, partial = state["tries"], [], []
     for e in games:
         k = _parse(e["commence_time"])
+        old = live_try(tries.get(e["id"]), k) or {}
+        # The latest kickoff counted for: see live_try.
+        latest = max(e["commence_time"], old.get("commence_time") or "", key=_order)
         if k <= at:
+            # Paid for all the same, and its kickoff may yet move back ahead of us.
+            tries[e["id"]] = {**old, "commence_time": latest, "matchup": _matchup(e),
+                              "paid": (old.get("paid") or 0) + 1, "last_at": _iso(at)}
             print(f"::warning::{_matchup(e)} kicked off before this pull; not marked "
                   f"as captured")
             continue
         books = reply["games"].get(e["id"]) or {}
         got = set(books.get(CLOSE_BOOK) or ())
-        old = live_try(tries.get(e["id"]), k) or {}
         seen = got | set(old.get(CLOSE_BOOK) or ())
-        rec = {"commence_time": e["commence_time"], "matchup": _matchup(e),
+        rec = {"commence_time": latest, "matchup": _matchup(e),
                "paid": (old.get("paid") or 0) + 1, "last_at": _iso(at),
                CLOSE_BOOK: sorted(seen),
                "other_books": sorted(set(old.get("other_books") or ())
@@ -1074,9 +1094,12 @@ def mark_reply(args, now, games, alarms):
             full.append(e)
             continue
         tries[e["id"]] = rec
-        print(f"::warning::{_matchup(e)}: {CLOSE_BOOK} has "
-              f"{', '.join(sorted(got)) or 'nothing'} (paid pull {rec['paid']} of "
-              f"{PAID_TRIES}{', the last' if last else ''})")
+        # A game that has used all its pulls can still be in a later game's.
+        n = (f"paid pull {rec['paid']} of {PAID_TRIES}{', the last' if last else ''}"
+             if rec["paid"] <= PAID_TRIES else "a later game's pull, no extra cost")
+        print(f"::warning::{_matchup(e)}: "
+              + ("the reply was lost" if args.lost else
+                 f"{CLOSE_BOOK} has {', '.join(sorted(got)) or 'nothing'}") + f" ({n})")
         if last and seen:
             partial.append((e, lacking, rec))
             print(f"::error::partial close: {_matchup(e)} has no {CLOSE_BOOK} "
@@ -1088,6 +1111,10 @@ def mark_reply(args, now, games, alarms):
     extra = {e["id"]: {"partial": lacking} for e, lacking, _ in partial}
     return mark_sniped(args, now, full + [e for e, *_ in partial], args.horizon,
                        state["sniped"], extra)
+
+
+def _order(ts):
+    return _parse(ts) or datetime.min.replace(tzinfo=timezone.utc)
 
 
 def partial_alarm(partial):
@@ -1219,6 +1246,9 @@ def parse_args():
                     help="with --captured and --mark or --mark-opener: what the pull "
                          "brought back (fetch_lines.py --reply-out). Only complete "
                          "closes and openers are then marked; the rest are retried")
+    ap.add_argument("--lost", action="store_true",
+                    help="with --reply: the pull failed after its request went out. "
+                         "Count it as paid, and take nothing from it")
     ap.add_argument("--missed-out", default=None,
                     help="write newly missed closes here instead of recording them "
                          "as reported; --record-missed does that once posted")
@@ -1444,17 +1474,28 @@ def run(args, now, alarms):
                   f"so they are not reported again", file=sys.stderr)
             set_output("missed_recorded", "true")
 
+    # Closes are time-critical and openers are not, so a close always wins a
+    # tie; the opener simply fires on the next 10-minute tick.
+    if not due and opener_week:
+        key = opener_key(opener_week)
+        rec = tries.get(key) or {}
+        asked = _parse(rec.get("asked_at"))
+        if resting(rec, now):
+            print(f"[skip] the {opener_week} opener was incomplete; trying again "
+                  f"{RETRY_MIN} minutes after its last pull", file=sys.stderr)
+            opener_week = None
+        elif not asked or now >= asked + timedelta(minutes=RETRY_MIN):
+            # Saved BEFORE paying, and the loop won't pay until it is on main. An opener
+            # has no kickoff to end it, so if pushes are failing and the count can't be
+            # kept, every run would pay again.
+            tries[key] = {**rec, "asked_at": _iso(now)}
+            changed = True
+
     if changed:
         save_state(args.state, sniped, now, missed=reported, opener=state["opener"],
                    watch=state["watch"], tries=tries)
         set_output("state_changed", "true")
 
-    # Closes are time-critical and openers are not, so a close always wins a
-    # tie; the opener simply fires on the next 10-minute tick.
-    if not due and opener_week and resting(tries.get(opener_key(opener_week)), now):
-        print(f"[skip] the {opener_week} opener was incomplete; trying again "
-              f"{RETRY_MIN} minutes after its last pull", file=sys.stderr)
-        opener_week = None
     if not due and opener_week:
         print(f"[ok] gate OPEN for the {opener_week} OPENER — the last Sunday "
               f"kickoff ({opener_rec['last_sunday_kickoff']}) was over "

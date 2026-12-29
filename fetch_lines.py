@@ -201,6 +201,14 @@ def write_reply(path, raw, pulled_at, cost):
         {"at": pulled_at, "cost": cost, "games": games}, indent=2) + "\n")
 
 
+def note_asked(path):
+    """Left in the reply's place before the request goes out: if this run dies without
+    a reply, the pull may still have been charged, and close_gate.py counts it."""
+    if path:
+        Path(path).write_text(json.dumps(
+            {"at": _now_iso(), "cost": None, "games": {}}) + "\n")
+
+
 def came_back_empty(args, expected, tries, cost):
     """End the run on an empty reply that should have had games. Never returns.
 
@@ -1341,9 +1349,12 @@ def main():
     tries = 0
     while True:
         tries += 1
+        note_asked(args.reply_out)
         try:
             raw = adapter.fetch_raw(args.sport, days=days)
         except odds_api.ApiError as e:
+            if args.reply_out and e.kind != odds_api.MAYBE_CHARGED:
+                Path(args.reply_out).unlink()        # refused, or never reached: free
             api_failed(e, args.alarms_out)
         # `or` would be wrong: an empty reply costs 0, which is not "unknown".
         cost = (adapter.estimated_cost if adapter.last_cost is None
