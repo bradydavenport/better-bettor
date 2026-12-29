@@ -119,7 +119,7 @@ class World:
         self.mode, self.odds_mode, self.script = "ok", None, lambda kind: None
         # `odds` rewrites an otherwise good /odds reply; `credits` is what we spent.
         self.odds, self.credits = lambda games: games, 0
-        self.n, self.log = 0, ""
+        self.n, self.runs, self.log = 0, 0, ""
         self.env = {**{k: v for k, v in os.environ.items()
                        if k not in ("GITHUB_TOKEN", "GH_TOKEN", "DATABASE_URL")},
                     "TT_OFFSET": str(self.offset), "TT_ISSUES": str(self.issues_file),
@@ -335,6 +335,8 @@ class World:
     def snipe(self, job=None, script=None, **env):
         """One snipe-closes run: the polling step, then the last step."""
         self.log = ""
+        self.runs += 1
+        env = {"RUN_ID": f"run{self.runs}", **env}
         job, tmp = job or self.checkout(), self.tmp()
         rc, out = self.bash(script or step("snipe-closes", id="snipe")["run"],
                             job, tmp, **env)

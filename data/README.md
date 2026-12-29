@@ -202,12 +202,13 @@ move back ahead. What counts:
   crashed after it, or the game kicked off meanwhile. Nothing is taken from a lost reply.
 - The count starts over only when the kickoff moves **later** by 15 minutes or more, and
   the 10-minute wait still holds. A kickoff flipping between two times gets 3 for each.
-- An opener has no kickoff to end it, so `asked_at` is saved first, every 10 minutes,
-  and **the loop won't pay for an opener until that is on `main`**.
+- An opener has no kickoff to end it, so each run first saves `asked_at` and `asked_by`
+  (its run id), and **the loop won't pay for an opener until that is on `main`**.
 - The limit can still be passed if a count never reaches `main` (the runner dies between
   paying and pushing, or pushes fail run after run) or a game is relisted under a new
-  id. A close's 45-minute window ends that after 4 or 5 pulls, and the run goes red
-  unless the runner itself was lost.
+  id. A close's 45-minute window ends that after 4 or 5 pulls. **An opener has no such
+  end** if every run manages to save `asked_at`, pays, and then dies before saving the
+  count. Either way the run goes red, unless the runner itself was lost.
 - A later game's pull covers an earlier one that has used all of its own, at no extra
   cost.
 

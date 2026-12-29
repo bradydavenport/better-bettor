@@ -363,7 +363,7 @@ class TestNeverMoreThanThree(Odds):
             self.w.advance(minutes=minutes)
 
     def test_a_kickoff_that_flips_back_and_forth(self):
-        g = self.w.game("g", 0.7)
+        g = self.w.game("g", 2.5)               # a long window, so many flips
         base = gate._parse(g["commence_time"])
         self.w.odds = drop("g", "pinnacle")
         flip = {"n": 0}
@@ -375,7 +375,7 @@ class TestNeverMoreThanThree(Odds):
             return "500" if self.w.credits > 40 else None
         self.w.script = script
         at = self.times()
-        self.w.snipe()
+        self.w.snipe(WINDOW="150")
         self.assertLessEqual(len(at), 6, "two kickoffs, three each")
         self.assertTrue(all(b - a >= 10 for a, b in zip(at, at[1:])), at)
 
@@ -388,6 +388,17 @@ class TestNeverMoreThanThree(Odds):
         self.assertEqual(self.w.state()["tries"]["g"]["paid"], 3)
         self.assertTrue(self.w.issues(SNIPE_FAILED, open_only=False))
         self.assertEqual(self.w.open_labels(), {MISSED}, "a later clean run closed it")
+        body = self.w.issues(MISSED)[0]["body"]
+        self.assertIn("Pulled 3 time(s), 3 of them no use", body)
+        self.assertIn("Other books' closes may be in Postgres", body)
+        self.assertNotIn("had no lines", body, "nobody knows what it had")
+
+    def test_a_refusal_is_free_and_not_counted(self):
+        self.w.game("g", 0.7)
+        for mode in ("credits", "500"):
+            self.w.odds_mode = mode
+            self.w.snipe(NO_POLL="true")
+            self.assertEqual(self.w.state()["tries"], {}, mode)
 
     def test_a_crash_after_paying_is_counted(self):
         def crash(d):
@@ -719,10 +730,13 @@ class TestOpener(Odds):
     def test_pushes_that_break_after_the_first_save_cost_one_pull(self):
         """That pull's count is lost, so the next one must not be paid for either."""
         self.sunday(self.SUN, *self.week_of(self.SUN, 14))
-        self.w.odds = self.only("betmgm", 2)
-        self.w.snipe(DRY_RUN="true")            # asked_at is saved, then pushes break
-        self.w.reject_pushes()
-        self.rounds(8)
+        less = self.only("betmgm", 2)
+
+        def break_pushes(games):                # after asked_at was saved
+            self.w.reject_pushes()
+            return less(games)
+        self.w.odds = break_pushes
+        self.rounds(8, minutes=4)
         self.assertEqual(self.pulls(), 1)
         self.assertEqual(self.w.open_labels(), {SNIPE_FAILED})
         self.assertIn("no opener pull while", self.w.log)
@@ -738,6 +752,26 @@ class TestOpener(Odds):
         self.assertIn("triggered_at", self.rec())
         self.assertNotIn("incomplete", self.rec())
         self.assertEqual(self.w.credits, 3)
+
+    def test_an_outage_then_empty_still_gets_45_minutes(self):
+        """Time spent unable to ask must not use up the time for empty replies."""
+        self.sunday(self.SUN, *self.week_of(self.SUN, 14))
+        self.w.odds_mode = "500"
+        self.rounds(6)
+        self.w.odds_mode, asked = None, self.pulls()
+        self.w.script = lambda kind: ("empty" if kind == "odds"
+                                      and self.pulls() <= asked + 5 else None)
+        self.w.snipe()
+        self.assertIn("triggered_at", self.rec())
+        self.assertNotIn("incomplete", self.rec())
+        self.assertEqual(self.w.credits, 3)
+
+    def test_a_lost_reply_with_no_listed_games_is_not_an_opener(self):
+        self.sunday(self.CHAMP_SUN, monday=False)
+        self.w.odds_mode = "drop"
+        self.assertEqual(self.w.snipe(), 1)
+        self.assertNotIn("triggered_at", self.rec())
+        self.assertEqual(self.w.state()["tries"][f"opener:{self.week}"]["paid"], 1)
 
     # ---- playoffs: the 2026 season's own calendar ---- #
 

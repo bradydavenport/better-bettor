@@ -978,7 +978,7 @@ def opener_verdict(args, at, reply, tries, alarms):
         ALARM_OPENER, "[alarm] next week's opening lines are incomplete",
         f"The {args.mark_opener} opener was given up after {rec['paid']} paid pull(s) "
         f"over {waited:.0f} minutes. It needs one book with lines for at least half of "
-        f"next week's games, and the best was: {found}.\n\nWhatever did come back is "
+        f"next week's games. At the end, {found}.\n\nWhatever did come back is "
         f"in Postgres under `writer='opener'`, and the daily pulls carry on.\n\n"
         f"_An event: close this yourself. Each opener is reported once._",
         throttle_hours=0, auto_close=False))
@@ -1075,7 +1075,8 @@ def mark_reply(args, now, games, alarms):
         if k <= at:
             # Paid for all the same, and its kickoff may yet move back ahead of us.
             tries[e["id"]] = {**old, "commence_time": latest, "matchup": _matchup(e),
-                              "paid": (old.get("paid") or 0) + 1, "last_at": _iso(at)}
+                              "paid": (old.get("paid") or 0) + 1, "last_at": _iso(at),
+                              "unused": (old.get("unused") or 0) + 1}
             print(f"::warning::{_matchup(e)} kicked off before this pull; not marked "
                   f"as captured")
             continue
@@ -1084,6 +1085,7 @@ def mark_reply(args, now, games, alarms):
         seen = got | set(old.get(CLOSE_BOOK) or ())
         rec = {"commence_time": latest, "matchup": _matchup(e),
                "paid": (old.get("paid") or 0) + 1, "last_at": _iso(at),
+               "unused": (old.get("unused") or 0) + args.lost,
                CLOSE_BOOK: sorted(seen),
                "other_books": sorted(set(old.get("other_books") or ())
                                      | (set(books) - {CLOSE_BOOK}))}
@@ -1135,8 +1137,10 @@ def partial_alarm(partial):
 
 def others(rec):
     books = rec.get("other_books")
-    return (f"Closes were saved from {len(books)} other book(s): {', '.join(books)}."
-            if books else "No other book's close was saved either.")
+    if books:
+        return f"Closes were saved from {len(books)} other book(s): {', '.join(books)}."
+    return ("Other books' closes may be in Postgres." if rec.get("unused") else
+            "No other book's close was saved either.")
 
 
 def saved_note(tries, e):
@@ -1144,9 +1148,14 @@ def saved_note(tries, e):
     rec = live_try(tries.get(e.get("id")), _parse(e.get("commence_time")))
     if not rec:
         return ""
-    got = rec.get(CLOSE_BOOK)
-    return (f". Pulled {rec['paid']} time(s): {CLOSE_BOOK} had "
-            f"{'only ' + ', '.join(got) if got else 'no lines'}. {others(rec)}")
+    got, unused = rec.get(CLOSE_BOOK), rec.get("unused") or 0
+    note = f". Pulled {rec['paid']} time(s)"
+    if unused:
+        note += (f", {unused} of them no use (the reply was lost, or the game had "
+                 f"started)")
+    if got or unused < rec["paid"]:
+        note += f": {CLOSE_BOOK} had {'only ' + ', '.join(got) if got else 'no lines'}"
+    return f"{note}. {others(rec)}"
 
 
 def main():
@@ -1479,16 +1488,16 @@ def run(args, now, alarms):
     if not due and opener_week:
         key = opener_key(opener_week)
         rec = tries.get(key) or {}
-        asked = _parse(rec.get("asked_at"))
         if resting(rec, now):
             print(f"[skip] the {opener_week} opener was incomplete; trying again "
                   f"{RETRY_MIN} minutes after its last pull", file=sys.stderr)
             opener_week = None
-        elif not asked or now >= asked + timedelta(minutes=RETRY_MIN):
-            # Saved BEFORE paying, and the loop won't pay until it is on main. An opener
-            # has no kickoff to end it, so if pushes are failing and the count can't be
-            # kept, every run would pay again.
-            tries[key] = {**rec, "asked_at": _iso(now)}
+        elif rec.get("asked_by") != args.heartbeat_exclude_run:
+            # Every run saves this BEFORE paying, and the loop won't pay until it is on
+            # main. An opener has no kickoff to end it, so if pushes are failing and the
+            # count can't be kept, every run would pay again.
+            tries[key] = {**rec, "asked_at": _iso(now),
+                          "asked_by": args.heartbeat_exclude_run}
             changed = True
 
     if changed:
