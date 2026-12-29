@@ -7,6 +7,9 @@ Read `data/README.md` before touching the ledger, the snipe gate or an alarm.
 ## How we work
 
 - **Plan first** on anything beyond a trivial change, and wait for Brady's OK.
+- **Save approved plans.** When Brady approves a plan, save it to
+  `plans/<branch>.md` and commit it before building. Delete it when the work is
+  finished.
 - **Verify it yourself.** Run the tests, the `gh` commands and the workflow runs,
   and show the actual output. Don't hand Brady a list of checks unless it needs
   his credentials or the GitHub UI. (This replaces the global hands-on-testing
@@ -47,3 +50,13 @@ Read `data/README.md` before touching the ledger, the snipe gate or an alarm.
 ## Tests
 
 `python3 -m unittest` from the repo root runs everything.
+
+## Compact Instructions
+
+When this conversation is compacted, always keep:
+
+- the current branch
+- the approved plan's file path
+- what's done
+- what's left
+- any decision waiting on Brady
