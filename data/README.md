@@ -208,7 +208,9 @@ move back ahead. What counts:
   paying and pushing, or pushes fail run after run) or a game is relisted under a new
   id. A close's 45-minute window ends that after 4 or 5 pulls. **An opener has no such
   end** if every run manages to save `asked_at`, pays, and then dies before saving the
-  count. Either way the run goes red, unless the runner itself was lost.
+  count. Either way the run goes red, unless the runner itself was lost. Pressing
+  "Re-run" on a failed opener run keeps its run id, so that can pay once more too;
+  leave it to the next doorbell run.
 - A later game's pull covers an earlier one that has used all of its own, at no extra
   cost.
 

@@ -978,7 +978,7 @@ def opener_verdict(args, at, reply, tries, alarms):
         ALARM_OPENER, "[alarm] next week's opening lines are incomplete",
         f"The {args.mark_opener} opener was given up after {rec['paid']} paid pull(s) "
         f"over {waited:.0f} minutes. It needs one book with lines for at least half of "
-        f"next week's games. At the end, {found}.\n\nWhatever did come back is "
+        f"next week's games. At the end, {found}.\n\nWhatever was saved is "
         f"in Postgres under `writer='opener'`, and the daily pulls carry on.\n\n"
         f"_An event: close this yourself. Each opener is reported once._",
         throttle_hours=0, auto_close=False))
