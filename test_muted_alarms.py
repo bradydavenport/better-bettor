@@ -20,6 +20,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -116,6 +117,8 @@ class World:
         # What the API does: `mode` for every call, `odds_mode` to override /odds,
         # `script` a function of the call kind that wins over both when not None.
         self.mode, self.odds_mode, self.script = "ok", None, lambda kind: None
+        # `odds` rewrites an otherwise good /odds reply; `credits` is what we spent.
+        self.odds, self.credits = lambda games: games, 0
         self.n, self.log = 0, ""
         self.env = {**{k: v for k, v in os.environ.items()
                        if k not in ("GITHUB_TOKEN", "GH_TOKEN", "DATABASE_URL")},
@@ -156,7 +159,7 @@ class World:
         stamps = {f"pull-lines:{m}": iso(self.now()) for m in ("h2h", "spreads", "totals")}
         self.write(src / "data/nfl.json", {"_meta": {"last_pull": stamps}, "games": []})
         self.write(src / "data/usage.json", {})
-        self.write(src / "data/sniped.json", {"sniped": {}})
+        self.write(src / "data/sniped.json", {"sniped": {}, "watch": {}})
         self.git(src, "init", "-q", "-b", "main")
         self.git(src, "add", "-A")
         self.git(src, "commit", "-qm", "base")
@@ -191,12 +194,16 @@ class World:
                 if mode == "drop":
                     self.close_connection = True
                     return
-                code, body = REPLIES.get(mode) or (200, world.listed(kind == "odds"))
+                until = urllib.parse.parse_qs(self.path.partition("?")[2]).get(
+                    "commenceTimeTo", [None])[0]
+                code, body = REPLIES.get(mode) or (200, world.listed(kind == "odds", until))
+                cost = 3 if kind == "odds" and body else 0      # no games: no charge
+                world.credits += cost
                 raw = (body if isinstance(body, str) else json.dumps(body)).encode()
                 self.send_response(code)
                 for k, v in (("Content-Length", len(raw)), ("x-requests-remaining", 300),
                              ("x-requests-used", 200),
-                             ("x-requests-last", 3 if kind == "odds" else 0)):
+                             ("x-requests-last", cost)):
                     self.send_header(k, str(v))
                 self.end_headers()
                 self.wfile.write(raw)
@@ -220,15 +227,27 @@ class World:
         self.games.append(g)
         return g
 
-    def listed(self, odds=False):
-        """Like the real API: a game vanishes once it is over (about 3.5h)."""
+    def listed(self, odds=False, until=None):
+        """Like the real API: a game vanishes once it is over (about 3.5h), and /odds
+        leaves out games kicking off after `until`."""
         out = [dict(g) for g in self.games
-               if gate._parse(g["commence_time"]) > self.now() - timedelta(hours=3.5)]
-        for g in out if odds else []:
-            g["bookmakers"] = [{"key": book, "markets": [{"key": "h2h", "outcomes": [
-                {"name": g["home_team"], "price": -110},
-                {"name": g["away_team"], "price": 100}]}]} for book in LOGGED_BOOKS]
-        return out
+               if gate._parse(g["commence_time"]) > self.now() - timedelta(hours=3.5)
+               and (not until or g["commence_time"] <= until)]
+        if not odds:
+            return out
+        for g in out:
+            home, away = g["home_team"], g["away_team"]
+            g["bookmakers"] = [{"key": book, "markets": [
+                {"key": "h2h", "outcomes": [{"name": home, "price": -110},
+                                            {"name": away, "price": 100}]},
+                {"key": "spreads", "outcomes": [
+                    {"name": home, "price": -110, "point": -2.5},
+                    {"name": away, "price": -110, "point": 2.5}]},
+                {"key": "totals", "outcomes": [
+                    {"name": "Over", "price": -110, "point": 44.5},
+                    {"name": "Under", "price": -110, "point": 44.5}]}]}
+                for book in LOGGED_BOOKS]
+        return self.odds(out)
 
     def issues(self, label=None, open_only=True):
         return [i for i in json.loads(self.issues_file.read_text())
@@ -921,11 +940,12 @@ class TestReplayKeepsEverything(EndToEnd):
         ids, dest = self.w.td / "ids.json", self.w.td / "sniped.json"
         World.write(ids, {"n": {"sniped_at": "t"}})
         World.write(dest, {"sniped": {}, "missed": {"m": {}}, "opener": {"o": {}},
-                           "watch": {"w": {}}})
+                           "watch": {"w": {}}, "tries": {"t": {}}})
         replay_ids(ids, dest)
         got = json.loads(dest.read_text())
         self.assertEqual({k: list(got[k]) for k in gate.STATE_MAPS},
-                         {"sniped": ["n"], "missed": ["m"], "opener": ["o"], "watch": ["w"]})
+                         {"sniped": ["n"], "missed": ["m"], "opener": ["o"], "watch": ["w"],
+                          "tries": ["t"]})
 
     def test_merge_rules(self):
         a = {"sniped": {"s": {"sniped_at": "2"}}, "opener": {"w": {"computed_at": "9"}},

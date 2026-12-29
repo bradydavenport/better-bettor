@@ -38,7 +38,7 @@ point. It is what closing-line value is computed from.
 
 | file | role |
 |---|---|
-| `db/schema.sql` | the schema, idempotent (`IF NOT EXISTS` throughout) |
+| `db/schema.sql` | the schema and the `true_closes` view, idempotent |
 | `scripts/db.py` | connection + the single ingestion path |
 | `scripts/db_ingest.py` | loads ledger rows from JSONL and verifies them: recovery after a failed write |
 | `scripts/db_backup.py` | daily `pg_dump` + row-count manifest → GitHub Release assets |
@@ -54,6 +54,31 @@ restamping `last_update` without moving its price would leave no row, and change
 detection races when `pull-lines` and `snipe-closes` write concurrently. A row
 existing for a pull *is* the record that the book offered that market, so there is
 no coverage table.
+
+### Reading closes: only through `true_closes`
+
+**The `true_closes` view is the only way to read a closing line.** One row per game,
+book, market and outcome: the last price a closing pull saw before kickoff.
+
+```sql
+SELECT game_id, market, outcome, price, point, lead_minutes
+  FROM true_closes WHERE book = 'pinnacle' ORDER BY commence_time;
+```
+
+Never take "the latest `snipe-closes` row" instead. A pull for the 4 PM games also
+returns the 1 PM ones still being played, so on 2026-12-29 that query gave an
+**in-play price for 130 of 192 games**. It returns later games too, so a missed close
+would be answered with a line days old. The view takes only `writer = 'snipe-closes'`,
+before kickoff, and at most 90 minutes before it.
+
+- `lead_minutes` is how long before kickoff the price was seen.
+- **A game that isn't there has no close**: it hasn't kicked off, or it was missed. A
+  market that isn't there was never posted (`alarm:partial-close` if it was Pinnacle's).
+- `commence_time` is the API's latest word, which can drift by a few minutes. A game
+  suspended and resumed another day would be judged by the later time.
+
+Backups hold tables only. After restoring one, recreate the view:
+`python3 -c "from scripts import db; db.apply_schema(db.connect())"`.
 
 ### When a write fails
 
@@ -134,17 +159,41 @@ of that market. Each writer touches only its own keys. Two things read it, both 
   `alarm:pull-lines-stale` when moneyline or spread is over 26 hours old, or totals
   over 8 days.
 
+A reply that would empty the file doesn't get to. If `/odds` lists **no games** while
+`sniped.json` has saved kickoffs in range, nothing is written, last-pull times
+included. If it has games but **Pinnacle is missing from all of them**, the lines
+already here are kept with their old `*_at` stamps (this emptied the file on 2026-10-19
+and 2026-12-14); the pull itself still counts.
+
+Pulls look 12 days ahead. When nothing is saved in that range but a game is within 15,
+they look that far instead, for the Super Bowl. It costs nothing extra.
+
 It has to be per writer: `_meta.fetched_at` records only whoever wrote last, so a
 Sunday snipe would refresh it while the daily pull had been dead for days. And per
 market: a totals-only pull would otherwise hide a day with no moneylines.
 
 ## `sniped.json` — closes already captured
 
-Four maps. `sniped` is `{game_id: {commence_time, matchup, sniped_at}}`, keyed by Odds API event id, so
+Five maps. `sniped` is `{game_id: {commence_time, matchup, sniped_at}}`, keyed by Odds API event id, so
 the every-15-minutes gate doesn't pull twice for the same close. Entries are
 pruned 14 days after kickoff. Written **only after a pull succeeds** — marking
 first would record a close as captured even when the pull failed, and a missed
 close cannot be recovered later.
+
+**A close counts as captured only if the reply has all three Pinnacle markets for that
+game.** Otherwise:
+
+- A reply listing no games is free, so it is asked for again every minute.
+- A reply missing the game or some markets cost 3 credits, so at most two more pulls
+  follow, 10 minutes apart: up to 6 extra credits per kickoff window.
+- After the last one, a game with some Pinnacle lines is marked with
+  `"partial": [missing markets]` and reported. One with none is left unmarked, so
+  `alarm:missed-close` reports it after kickoff and says which other books were saved.
+
+`tries` is where that count lives: `{game_id: {commence_time, matchup, paid, last_at,
+pinnacle, other_books}}`, and `opener:<week>` for an opener. It is saved so a new run
+can't start the count again. If the kickoff moves 15 minutes or more, the count starts
+over. An entry leaves once its game or opener is settled.
 
 `missed` is `{game_id: {commence_time, matchup, reported_at}}` — games whose close
 was never captured **and whose miss has already been reported**, so each is reported
@@ -200,6 +249,14 @@ An opener pull writes `writer=opener` and **never marks games as sniped**. If it
 did, the close gate would skip them and a whole week of closing lines would be
 lost to a feature meant to add data.
 
+**An opener is done when any one book has lines for at least half of next week's
+listed games.** Pinnacle is not required: it posts late, and had 53-81% of next week at
+the openers of 2026, when several other books had all of it. Next week runs Tuesday to
+Monday ET, or the week after when that one is empty, as before the Super Bowl. If the
+schedule lists nothing in either, there is nothing to check and the opener is done.
+Otherwise the retry limits are a close's, except that empty replies stop after 45
+minutes. Then the week is marked `incomplete`, reported once, and left.
+
 ### Old loop, new scripts
 
 A sniper's loop is fixed when its job starts, up to 5.5 hours before it ends. If its
@@ -231,12 +288,15 @@ nobody reads a green run's log:
 | `alarm:odds-api-key` | `[alarm] the Odds API key is missing or rejected` | condition — auto-closes on the first call the API accepts |
 | `alarm:odds-credits` | `[alarm] out of Odds API credits` | condition — auto-closes on the next good **pull** (`/events` is free, so it proves nothing) |
 | `alarm:events-down` | `[alarm] the Odds API schedule is unreachable` | condition — opens after 15 unbroken minutes, auto-closes on the first good reply |
+| `alarm:odds-empty` | `[alarm] the Odds API is returning no odds` | condition — `/odds` lists no games though some are coming up. Opens after 5 minutes in the sniper, or three tries a minute apart in `pull-lines` (whose run then fails, so the late backup tries again). Auto-closes on the next pull that returns games |
 | `alarm:run-failed-<workflow>` | `[alarm] <workflow> runs are failing` | condition — auto-closes on the next clean run. Silent if one of the others already explains the failure |
 | `alarm:pull-lines-stale` | `[alarm] pull-lines has stopped pulling` | condition — auto-closes |
-| `alarm:book-missing-<book>` | `[alarm] book returning 0 games: <book>` | condition — auto-closes, one label per book |
+| `alarm:book-missing-<book>` | `[alarm] book returning 0 games: <book>` | condition — auto-closes, one label per book. Pinnacle's opens only from a closing pull, and an opener opens none: books post late |
 | `alarm:db-backup` | `[alarm] the odds database backup is failing` | condition — auto-closes |
 | `alarm:db-write` | `[alarm] ledger rows did not reach Postgres` | **event — never auto-closes** |
 | `alarm:missed-close` | `[alarm] closing line missed` | **event — never auto-closes** |
+| `alarm:partial-close` | `[alarm] closing line only partly captured` | **event — never auto-closes** |
+| `alarm:opener-incomplete` | `[alarm] next week's opening lines are incomplete` | **event — never auto-closes** |
 
 Conditions comment at most once per day while firing and close themselves with a
 recovery comment when fixed. A second trip later opens a *new* issue.

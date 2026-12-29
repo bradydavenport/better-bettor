@@ -95,6 +95,7 @@ jobs:
             --markets "$MARKETS" --out data/nfl.json --no-render --force \
             --writer pull-lines --require-db \
             --spill-dir "$RUNNER_TEMP/out/unwritten" \
+            --expect-from data/sniped.json --empty-tries 3 \
             --alarms-out "$RUNNER_TEMP/pull-alarms.json"
 
       - name: Route the pull's alarms to issues

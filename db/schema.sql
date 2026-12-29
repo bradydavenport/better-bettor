@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS pulls (
   -- then a no-op instead of a second observation of the same moment.
   pull_key          text NOT NULL UNIQUE,
   fetched_at        timestamptz NOT NULL,
-  writer            text NOT NULL,        -- pull-lines | snipe-closes | snipe-test | git_backfill
+  writer            text NOT NULL,        -- pull-lines | snipe-closes | opener | snipe-test | git_backfill
   sport_id          smallint REFERENCES sports(id),
   markets_requested text[] NOT NULL DEFAULT '{}',
   source            text NOT NULL DEFAULT 'live'
@@ -96,3 +96,45 @@ CREATE TABLE IF NOT EXISTS observations (
 -- fetched_at. That means as-of reads need their own index:
 CREATE INDEX IF NOT EXISTS observations_asof
   ON observations (outcome_id, observed_at DESC);
+
+-- THE ONLY WAY TO READ A CLOSE: one row per game, book, market and outcome, the last
+-- price a closing pull saw before kickoff.
+--
+-- The latest `snipe-closes` row is NOT the close. A pull for the 4 PM games also
+-- returns the 1 PM ones still being played, so for most Sunday games that row is an
+-- in-play price; and it returns next week's games, so a missed close would be
+-- answered with a line days old. Hence both bounds:
+--   before commence_time     never an in-play price
+--   within 90 minutes of it  never an old one. Closing pulls run in the last hour, so
+--                            a game missing here had no close captured.
+-- lead_minutes is how long before kickoff the price was seen. commence_time is the
+-- API's latest word on it, which can drift by a few minutes.
+CREATE OR REPLACE VIEW true_closes AS
+SELECT DISTINCT ON (o.id)
+       s.key  AS sport,
+       e.source_event_id AS game_id,
+       e.commence_time,
+       e.away_team,
+       e.home_team,
+       b.key  AS book,
+       b.is_exchange,
+       m.key  AS market,
+       o.outcome_name AS outcome,
+       ob.price,
+       ob.point,
+       ob.observed_at,
+       round(extract(epoch FROM e.commence_time - ob.observed_at) / 60, 1)
+              AS lead_minutes,
+       ob.last_update,
+       ob.pull_id
+  FROM observations ob
+  JOIN pulls    p ON p.id = ob.pull_id AND p.writer = 'snipe-closes'
+  JOIN outcomes o ON o.id = ob.outcome_id
+  JOIN events   e ON e.id = o.event_id
+  JOIN sports   s ON s.id = e.sport_id
+  JOIN books    b ON b.id = o.book_id
+  JOIN markets  m ON m.id = o.market_id
+ WHERE ob.observed_at <  e.commence_time
+   AND ob.observed_at >= e.commence_time - interval '90 minutes'
+   AND e.commence_time <= now()
+ ORDER BY o.id, ob.observed_at DESC, ob.pull_id DESC;

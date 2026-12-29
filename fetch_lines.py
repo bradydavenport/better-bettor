@@ -145,6 +145,86 @@ def markets_present(games):
             if any(g.get(MARKET_FIELDS[m][0]) is not None for g in games)]
 
 
+def look_ahead(path, days, now=None):
+    """(days to ask for, games the reply should list) from the saved kickoffs.
+
+    `days` is stretched only when nothing is on within it and the next game is within
+    GAP_DAYS. The window is a server-side filter, so a longer one costs no more. The
+    count is None when the kickoffs can't be read: then nobody knows, which is not
+    the same as nothing being on.
+    """
+    from scripts.close_gate import _parse
+    now = now or datetime.now(timezone.utc)
+    try:
+        watch = json.loads(Path(path).read_text()).get("watch")
+        if watch is None:
+            raise ValueError("it has no saved kickoffs")
+        kicks = sorted(k for r in watch.values() if not r.get("moved_to")
+                       for k in [_parse(r.get("commence_time"))] if k and k > now)
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        print(f"::warning::saved kickoffs unreadable ({type(e).__name__}: {e}); an "
+              f"empty reply will count as a fault")
+        return days, None
+    near = [k for k in kicks if not days or k <= now + timedelta(days=days)]
+    if near or not kicks or kicks[0] > now + timedelta(days=GAP_DAYS):
+        return days, len(near)
+    slate = [k for k in kicks if k <= kicks[0] + timedelta(days=4)]
+    longer = (slate[-1] - now).days + 1
+    print(f"[ok] nothing saved within {days} days; looking {longer} days ahead for the "
+          f"next {len(slate)} game(s)", file=sys.stderr)
+    return longer, len(slate)
+
+
+def priced_markets(ev, bk):
+    """The markets this book really prices for this game: both sides, with a number."""
+    out = set()
+    for mkt in bk.get("markets") or []:
+        key = mkt.get("key")
+        sides = {"Over", "Under"} if key == "totals" else {ev.get("home_team"),
+                                                          ev.get("away_team")}
+        good = {o.get("name") for o in mkt.get("outcomes") or []
+                if o.get("price") is not None
+                and (key == "h2h" or o.get("point") is not None)}
+        if sides <= good:
+            out.add(key)
+    return sorted(out)
+
+
+def write_reply(path, raw, pulled_at, cost):
+    """What came back, for close_gate.py to judge: {game: {book: [markets]}}."""
+    games = {ev.get("id"): {bk.get("key"): m for bk in ev.get("bookmakers") or []
+                            for m in [priced_markets(ev, bk)] if m}
+             for ev in raw}
+    Path(path).write_text(json.dumps(
+        {"at": pulled_at, "cost": cost, "games": games}, indent=2) + "\n")
+
+
+def came_back_empty(args, expected, tries, cost):
+    """End the run on an empty reply that should have had games. Never returns.
+
+    Nothing is written, so nfl.json and the last-pull times keep saying when lines
+    were last really seen. The sniper calls this every minute and pages only after a
+    while (--empty-file remembers since when); pull-lines has already tried again.
+    """
+    games = ("the saved kickoffs could not be read, so games may be on"
+             if expected is None else f"{expected} saved game(s) are coming up")
+    print(f"::warning::/odds returned no games, though {games} (cost {cost}). "
+          f"nfl.json is left alone.")
+    alarms = [odds_api.clear(odds_api.ALARM_KEY)]
+    tried, page = f"{tries} tries, a minute apart", True
+    if args.empty_file:
+        from scripts.close_gate import _parse, minutes_since
+        mins = minutes_since(args.empty_file, _parse(_now_iso()))
+        tried, page = f"for {mins:.0f} minutes", mins >= EMPTY_PAGE_MIN
+    if page:
+        print(f"::error::/odds has returned no games: {tried}")
+        alarms.append(odds_api.empty_alarm(games, tried))
+        set_output("alarm", odds_api.ALARM_EMPTY)
+    write_alarms(args.alarms_out, alarms)
+    set_output("pulled", "false")
+    sys.exit(EXIT_EMPTY)
+
+
 def merge_forward(old_games, new_games, pulled):
     """Carry each market NOT in `pulled` (fields + its *_at stamp) from the
     matching old game (by game_id) into the new games. New pull wins for the
@@ -192,6 +272,13 @@ EXIT_LEDGER_FAILED = 3
 EXIT_REFUSED = 4
 # The API is unreachable or erroring. Nothing was written; worth another try.
 EXIT_API_DOWN = 5
+# A good reply listing no games, when games were expected. Nothing was written.
+EXIT_EMPTY = 6
+EMPTY_RETRY_SEC = 60
+EMPTY_PAGE_MIN = 5              # how long the sniper sees empty replies before paging
+# The furthest a pull looks when nothing nearer is on. The Super Bowl is 14 days after
+# the conference championships, past the workflows' usual 12.
+GAP_DAYS = 15
 API_RETRY_DELAYS = (3, 10)
 DB_RETRY_DELAYS = (2, 5)        # seconds; Neon can be waking from scale-to-zero
 
@@ -903,13 +990,27 @@ def coverage_baselines(sport="americanfootball_nfl", pulls=COVERAGE_BASELINE_PUL
     return {b: statistics.median(v) for b, v in per_book.items()}, len(by_pull)
 
 
-def coverage_alarm(raw, roster, baselines_from=coverage_baselines):
+def may_be_absent(writer, roster):
+    """Books whose absence from a whole pull is normal, so not worth an issue.
+
+    Pinnacle posts late: it had 53-81% of next week's games at the openers of 2026, and
+    none at all on two of 97 daily pulls. Only a close needs it. An opener needs just
+    one book, whichever posts first, and a playoff slate can be a single game; the
+    daily pull a few hours later still alarms on the others.
+    """
+    if writer == "opener":
+        return tuple(roster)
+    return (BENCHMARK_BOOK,) if writer == "pull-lines" else ()
+
+
+def coverage_alarm(raw, roster, baselines_from=coverage_baselines, absent_ok=()):
     """Annotate CI when a book goes missing or drops well below its own norm.
 
     Returns alarm records for scripts/alarm.py. A book at ZERO games is a
     condition worth paging about: it means an outage, a dead key, or a plan that
     does not cover it, and it can be cleared. Degraded-but-present coverage stays
     an annotation only — normal book-by-book variance is not worth a notification.
+    A book in `absent_ok` is only annotated even at zero.
 
     Never raises: a broken alarm must not cost a pull we already paid for.
     """
@@ -937,7 +1038,11 @@ def coverage_alarm(raw, roster, baselines_from=coverage_baselines):
             frac = covered / len(games)
             base = baselines.get(book)
             note = ""
-            if covered == 0:
+            if covered == 0 and book in absent_ok:
+                print(f"::warning::coverage: {book} returned 0 of {len(games)} games. "
+                      f"Normal for this kind of pull, so no issue is opened.")
+                note = "  <-- zero (not alarmed on this pull)"
+            elif covered == 0:
                 # a book returning nothing at all is an outage or a dead key
                 print(f"::error::coverage: {book} returned 0 of {len(games)} games. "
                       f"Either the book posted nothing, the key is wrong, or the "
@@ -1166,6 +1271,21 @@ def main():
                     help="who is pulling: recorded on every ledger row and in "
                          "_meta.last_pull[writer], which the close gate's "
                          "dead-man's switch reads (default: manual)")
+    # How the workflows opt in to checking the reply. Optional, because a sniper job
+    # already running keeps its old loop: see "Old loop, new scripts" in data/README.
+    ap.add_argument("--expect-from", default=None, metavar="STATE",
+                    help="the snipe state file. An empty reply while it holds kickoffs "
+                         f"in range writes nothing and exits {EXIT_EMPTY}")
+    ap.add_argument("--empty-tries", type=int, default=1,
+                    help="with --expect-from: ask this many times, a minute apart, "
+                         "while the reply is empty and free (default: 1)")
+    ap.add_argument("--empty-file", default=None,
+                    help="with --expect-from: where to remember when empty replies "
+                         f"began, for a caller that retries itself. Pages after "
+                         f"{EMPTY_PAGE_MIN} minutes")
+    ap.add_argument("--reply-out", default=None,
+                    help="write which book priced which market of which game here, for "
+                         "close_gate.py --reply")
     ap.add_argument("--benchmark-book", default=None,
                     help=f"the one book that drives --out and everything "
                          f"downstream (default: {BENCHMARK_BOOK}). The other "
@@ -1214,13 +1334,36 @@ def main():
             set_output("alarm", odds_api.ALARM_CREDITS)
             return
 
-    try:
-        raw = adapter.fetch_raw(args.sport, days=args.days)
-    except odds_api.ApiError as e:
-        api_failed(e, args.alarms_out)
+    days, expected = (look_ahead(args.expect_from, args.days) if args.expect_from
+                      else (args.days, 0))
+    tries = 0
+    while True:
+        tries += 1
+        try:
+            raw = adapter.fetch_raw(args.sport, days=days)
+        except odds_api.ApiError as e:
+            api_failed(e, args.alarms_out)
+        # `or` would be wrong: an empty reply costs 0, which is not "unknown".
+        cost = (adapter.estimated_cost if adapter.last_cost is None
+                else adapter.last_cost)
+        # The docs promise an empty reply is free. If one ever isn't, don't repeat it.
+        if raw or expected == 0 or cost or tries >= args.empty_tries:
+            break
+        print(f"[note] an empty reply; asking again in {EMPTY_RETRY_SEC}s "
+              f"({tries}/{args.empty_tries})", file=sys.stderr)
+        time.sleep(EMPTY_RETRY_SEC)
     # One stamp for the whole run, so a ledger row and the _meta it was written
     # alongside can be correlated exactly.
     pulled_at = _now_iso()
+    if args.reply_out:
+        write_reply(args.reply_out, raw, pulled_at, cost)
+    if not raw and expected != 0:
+        if metered:
+            usage.record(cost, force=args.force, api_remaining=adapter.api_remaining,
+                         api_used=adapter.api_used, daily_limit=args.daily_limit)
+        came_back_empty(args, expected, tries, cost)
+    if args.empty_file:
+        Path(args.empty_file).unlink(missing_ok=True)
 
     # Ledger first: straight off the raw response, before normalize() collapses
     # it to one book and before merge_forward() carries anything over. A failure
@@ -1240,15 +1383,18 @@ def main():
         use_db = ledger_ok and not args.no_db
         cov_alarms = coverage_alarm(
             raw, adapter.books,
-            (lambda: coverage_baselines(sport_key)) if use_db else (lambda: ({}, 0)))
+            (lambda: coverage_baselines(sport_key)) if use_db else (lambda: ({}, 0)),
+            absent_ok=may_be_absent(args.writer, adapter.books))
         if db_alarm:
             cov_alarms.append(db_alarm)
         cov_alarms += [odds_api.clear(odds_api.ALARM_KEY),
                        odds_api.clear(odds_api.ALARM_CREDITS)]
+        if raw:
+            cov_alarms.append(odds_api.clear(odds_api.ALARM_EMPTY))
         write_alarms(args.alarms_out, cov_alarms)
 
     if metered:
-        usage.record(adapter.last_cost or adapter.estimated_cost,
+        usage.record(cost,
                      force=args.force,
                      api_remaining=adapter.api_remaining,
                      api_used=adapter.api_used,
@@ -1268,7 +1414,17 @@ def main():
             try:
                 prev = json.loads(Path(args.out).read_text())
                 old_games = prev["games"] if isinstance(prev, dict) else prev
-                games = merge_forward(old_games, games, markets.split(","))
+                # The book missing from the WHOLE reply is its outage or a late
+                # start, not every line being withdrawn. Twice in 2026 that emptied
+                # this file. Keep what we have; the *_at stamps show its age.
+                if games and all("note" in g for g in games):
+                    print(f"::warning::{adapter.book} is missing from the whole reply; "
+                          f"keeping the lines already in {args.out}")
+                    old = {g.get("game_id"): g for g in old_games}
+                    games = [{**old.get(g["game_id"], g),
+                              "commence_time": g["commence_time"]} for g in games]
+                else:
+                    games = merge_forward(old_games, games, markets.split(","))
                 print(f"[ok] merged into existing {args.out} "
                       f"(carried forward: "
                       f"{', '.join(m for m in CANON_MARKETS if m not in markets) or 'nothing'})",
@@ -1281,7 +1437,7 @@ def main():
             games = [g for g in games if _has_any_market(g)]
         games.sort(key=lambda g: g.get("commence_time") or "")
         print(f"[ok] {len(games)} games — {args.sport} @ {adapter.book}"
-              + (f" (next {args.days}d)" if args.days else ""),
+              + (f" (next {days}d)" if days else ""),
               file=sys.stderr)
         from scripts.last_pull import record as record_pull
         meta = {
@@ -1296,7 +1452,7 @@ def main():
             "last_pull": record_pull(read_last_pull(args.out), args.writer,
                                      markets.split(","), pulled_at),
             "game_count": len(games),
-            "window_days": args.days or None,
+            "window_days": days or None,
             "spread_convention": (
                 "`spread` is the HOME team's line; POSITIVE = home favored "
                 "(spread 3.5 -> home favored by 3.5, away is +3.5). "

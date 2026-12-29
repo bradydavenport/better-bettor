@@ -15,6 +15,7 @@ import json
 ALARM_KEY = "alarm:odds-api-key"
 ALARM_CREDITS = "alarm:odds-credits"
 ALARM_DOWN = "alarm:events-down"
+ALARM_EMPTY = "alarm:odds-empty"
 
 # ApiError.kind
 KEY_MISSING = "key_missing"
@@ -80,6 +81,7 @@ def record(label, title, body, state="firing"):
 KEY_TITLE = "[alarm] the Odds API key is missing or rejected"
 CREDITS_TITLE = "[alarm] out of Odds API credits"
 DOWN_TITLE = "[alarm] the Odds API schedule is unreachable"
+EMPTY_TITLE = "[alarm] the Odds API is returning no odds"
 
 
 def key_alarm(err):
@@ -118,10 +120,24 @@ def down_alarm(what, since, minutes):
                   f"good reply.")
 
 
+def empty_alarm(expected, tried):
+    return record(ALARM_EMPTY, EMPTY_TITLE,
+                  f"`/odds` answers normally but lists no games, though {expected} "
+                  f"({tried}).\n\n"
+                  f"Nothing was overwritten: `data/nfl.json` still holds the last good "
+                  f"lines. The sniper asks again every minute until kickoff, and "
+                  f"pull-lines at its next run. An empty reply is free. If this lasts "
+                  f"past a kickoff, that close is reported as missed.\n\n"
+                  f"There is nothing to fix here unless the API's site says otherwise: "
+                  f"https://the-odds-api.com\n\nThis issue closes itself on the next "
+                  f"pull that returns games.")
+
+
 def clear(label):
     title = {ALARM_KEY: KEY_TITLE, ALARM_CREDITS: CREDITS_TITLE,
-             ALARM_DOWN: DOWN_TITLE}[label]
+             ALARM_DOWN: DOWN_TITLE, ALARM_EMPTY: EMPTY_TITLE}[label]
     body = {ALARM_KEY: "The API accepted the key.",
             ALARM_CREDITS: "A pull succeeded, so there are credits again.",
-            ALARM_DOWN: "The API is answering again."}[label]
+            ALARM_DOWN: "The API is answering again.",
+            ALARM_EMPTY: "A pull returned games again."}[label]
     return record(label, title, body, state="clear")

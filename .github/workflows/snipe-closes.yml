@@ -143,6 +143,11 @@ jobs:
             echo "reason=$2" >> "$GITHUB_OUTPUT"
             exit "$1"
           }
+          # Post a file of alarms, and remember which ones reached an issue.
+          route() {
+            python3 scripts/alarm.py --from-file "$1" --routed-out "$2" --carry "$CARRY" || true
+            cat "$2" >> "$POSTED" || true
+          }
           one_shot() { [ "$NO_POLL" = "true" ] || [ "$DRY_RUN" = "true" ]; }
           while :; do
             NOW=$(date -u +%s)
@@ -153,7 +158,7 @@ jobs:
 
             # Nothing from the last pass may be routed or acted on again.
             : > "$RUNNER_TEMP/gate.out"
-            rm -f "$RUNNER_TEMP"/{gate-alarms,gate-routed,pull-alarms,pull-routed,missed,captured}.json
+            rm -f "$RUNNER_TEMP"/{gate-alarms,gate-routed,pull-alarms,pull-routed,mark-alarms,mark-routed,missed,captured,reply}.json
             GATE_ARGS=(--state "$STATE" --alarms-out "$RUNNER_TEMP/gate-alarms.json"
                        --outage-file "$RUNNER_TEMP/events-down-since"
                        --captured-out "$RUNNER_TEMP/captured.json"
@@ -174,9 +179,7 @@ jobs:
 
             # Alarms first, whatever the gate's exit code: it saves them even when it
             # crashes, and nothing below may stop them going out.
-            python3 scripts/alarm.py --from-file "$RUNNER_TEMP/gate-alarms.json" \
-              --routed-out "$RUNNER_TEMP/gate-routed.json" --carry "$CARRY" || true
-            cat "$RUNNER_TEMP/gate-routed.json" >> "$POSTED" || true
+            route "$RUNNER_TEMP/gate-alarms.json" "$RUNNER_TEMP/gate-routed.json"
             BLOCKED=$(sed -n 's/^alarm=//p' "$RUNNER_TEMP/gate.out" | tail -1)
 
             # Remember a missed close as reported only once its issue exists. If
@@ -234,14 +237,14 @@ jobs:
                 --markets all --out data/nfl.json --no-render --force \
                 --writer "$PULL_WRITER" --require-db \
                 --spill-dir "$RUNNER_TEMP/out/unwritten" \
+                --expect-from "$STATE" --empty-file "$RUNNER_TEMP/odds-empty-since" \
+                --reply-out "$RUNNER_TEMP/reply.json" \
                 --alarms-out "$RUNNER_TEMP/pull-alarms.json" || RC=$?
               # 3 = everything worked except the ledger write. The rows are saved
               # and the alarm is routed below, so finish recording this snipe and
               # KEEP POLLING: dying here would also cost every later close in this
               # job's window. The job still fails at the end.
-              python3 scripts/alarm.py --from-file "$RUNNER_TEMP/pull-alarms.json" \
-                --routed-out "$RUNNER_TEMP/pull-routed.json" --carry "$CARRY" || true
-              cat "$RUNNER_TEMP/pull-routed.json" >> "$POSTED" || true
+              route "$RUNNER_TEMP/pull-alarms.json" "$RUNNER_TEMP/pull-routed.json"
               PULLED=$(sed -n 's/^pulled=//p' "$RUNNER_TEMP/pull.out" | tail -1)
               WHY=$(sed -n 's/^alarm=//p'     "$RUNNER_TEMP/pull.out" | tail -1)
               if [ "$RC" = 3 ]; then
@@ -257,11 +260,11 @@ jobs:
                 fi
                 sleep 60
                 continue
-              elif [ "$RC" != 0 ]; then
+              elif [ "$RC" != 0 ] && [ "$RC" != 6 ]; then
                 finish "$RC" "$WHY"
               fi
               PULL_FAILS=0
-              if [ "$PULLED" != "true" ]; then
+              if [ "$RC" != 6 ] && [ "$PULLED" != "true" ]; then
                 # The credit limiter refused. Marking now would record a close that
                 # was never captured, and nothing would ever report it missed.
                 echo "::endgroup::"
@@ -273,17 +276,41 @@ jobs:
                 sleep 60
                 continue
               fi
-              cp data/nfl.json data/usage.json "$RUNNER_TEMP/out/"
 
+              # What came back decides what is marked: a close or an opener missing
+              # something is pulled again later instead.
+              MARK=(--state "$STATE" "${STATE_REF_ARGS[@]}" --no-deadman
+                    --captured "$RUNNER_TEMP/captured.json" --reply "$RUNNER_TEMP/reply.json"
+                    --alarms-out "$RUNNER_TEMP/mark-alarms.json")
               if [ "$REASON" = "opener" ]; then
                 # --mark-opener ONLY. Marking these games sniped would make the
                 # close gate skip them and lose the week's actual closing lines.
-                python3 scripts/close_gate.py --mark-opener "$OWEEK" \
-                  --state "$STATE" --no-deadman --no-opener
+                python3 scripts/close_gate.py --mark-opener "$OWEEK" "${MARK[@]}"
               else
-                python3 scripts/close_gate.py --mark --state "$STATE" \
-                  --captured "$RUNNER_TEMP/captured.json" --horizon "$HORIZON" \
-                  --no-deadman
+                python3 scripts/close_gate.py --mark --horizon "$HORIZON" "${MARK[@]}"
+              fi
+              # Each is raised once, so --carry keeps one GitHub refuses. A rehearsal
+              # judges scratch state and must not page anyone about it.
+              if [ "$TEST_MODE" != "true" ]; then
+                route "$RUNNER_TEMP/mark-alarms.json" "$RUNNER_TEMP/mark-routed.json"
+              fi
+
+              # 6 = a good reply with no games in it. nfl.json was not touched, so
+              # there is nothing to commit. Asking again is free.
+              if [ "$RC" = 6 ]; then
+                echo "::endgroup::"
+                if one_shot; then
+                  finish "$RC" "$WHY"
+                fi
+                sleep 60
+                continue
+              fi
+              cp data/nfl.json data/usage.json "$RUNNER_TEMP/out/"
+
+              if [ "$REASON" = "opener" ]; then
+                MSG="data: week $OWEEK line opener (all 3 markets)"
+              else
+                MSG="data: close snipe — $COUNT game(s) @ $HORIZON"
               fi
 
               if [ "$TEST_MODE" = "true" ]; then
@@ -292,12 +319,7 @@ jobs:
                 git commit -q -m "data: snipe-test rehearsal pull (not a close)"
               else
                 git add data/nfl.json data/usage.json data/sniped.json
-                git commit -q -m "${MSG:-data: snipe}"
-              fi
-              if [ "$REASON" = "opener" ]; then
-                MSG="data: week $OWEEK line opener (all 3 markets)"
-              else
-                MSG="data: close snipe — $COUNT game(s) @ $HORIZON"
+                git commit -q -m "$MSG"
               fi
               bash scripts/push_with_replay.sh "$MSG"
               UNPUSHED=0
@@ -338,16 +360,31 @@ jobs:
           finish 0 "$BLOCKED"
 
       - name: Prove the rehearsal left the real snipe state alone
-        if: github.event.inputs.test_mode == 'true'
+        # Even after a failure: a rehearsal can leak a mark and then die.
+        if: always() && github.event.inputs.test_mode == 'true' && steps.snipe.outcome != 'skipped'
+        # Checks every commit made in this checkout, which is what the reflog lists.
+        # Comparing with origin/main could not work: after a push the two agree,
+        # leak included, and a run on a branch has no origin/main at all.
         run: |
-          if git diff --quiet HEAD -- data/sniped.json && \
-             git diff --quiet origin/main -- data/sniped.json; then
-            echo "data/sniped.json is untouched, as a rehearsal requires"
-          else
-            echo "::error::TEST MODE modified data/sniped.json — a rehearsal must never mark a real close"
-            git --no-pager diff origin/main -- data/sniped.json | head -40
+          if ! git reflog exists HEAD; then
+            echo "::error::no reflog, so this rehearsal's commits cannot be checked"
             exit 1
           fi
+          MADE=$(git log -g --format='%H %gs' HEAD | sed -nE 's/^([0-9a-f]+) (commit|cherry-pick|rebase|merge|revert|am).*/\1/p')
+          BAD=0
+          for c in $MADE; do
+            if ! git diff --quiet "$c~1" "$c" -- data/sniped.json; then
+              echo "::error::TEST MODE committed a change to data/sniped.json in $c — a rehearsal must never mark a real close"
+              git --no-pager show --format=%s "$c" -- data/sniped.json | head -40
+              BAD=1
+            fi
+          done
+          if ! git diff --quiet HEAD -- data/sniped.json; then
+            echo "::error::TEST MODE modified data/sniped.json — a rehearsal must never mark a real close"
+            BAD=1
+          fi
+          [ "$BAD" = 0 ] || exit 1
+          echo "data/sniped.json is untouched in all $(echo $MADE | wc -w | tr -d ' ') commit(s) this rehearsal made"
 
       - name: Upload this run's outputs
         id: upload
