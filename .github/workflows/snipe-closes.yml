@@ -321,8 +321,15 @@ jobs:
                 git add data/nfl.json data/usage.json data/sniped.json
                 git commit -q -m "$MSG"
               fi
-              bash scripts/push_with_replay.sh "$MSG"
-              UNPUSHED=0
+              # A failed push is tried again on the next passes, by the state push
+              # above, which fails the run if it never lands. Dying here instead would
+              # forget the count of paid pulls, and the next run would pay again.
+              if bash scripts/push_with_replay.sh "$MSG"; then
+                UNPUSHED=0
+              else
+                echo "::warning::could not push this pull"
+                UNPUSHED=$((UNPUSHED + 1))
+              fi
               PULLS=$((PULLS + 1))
               JUST_PULLED=1
               echo "::endgroup::"

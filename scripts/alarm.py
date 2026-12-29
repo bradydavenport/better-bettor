@@ -18,9 +18,10 @@ ALARM RECORD
      "state": "firing" | "clear",
      "throttle_hours": 24,       # 0 = comment every time it fires
      "auto_close": true,
-     "once_per": ["`<game_id>`"]}  # optional: skip if the open issue already says
+     "once_per": ["`<game_id>`"],  # optional: skip if the open issue already says
                                    # every one of these. The caller's own memory of
                                    # what it reported can be lost with a failed push.
+     "carry": true}                # optional, with once_per: still keep it for --carry
 
 BEHAVIOUR
 ---------
@@ -331,8 +332,10 @@ def main():
     finally:
         if args.carry:
             # Not `once_per` ones: their detector raises them until they are recorded.
+            # `carry` marks the ones whose detector does not.
             left = [r for r in records if not any(r is p for p in posted)
-                    and r.get("auto_close") is False and not r.get("once_per")]
+                    and r.get("auto_close") is False
+                    and (r.get("carry") or not r.get("once_per"))]
             if left:
                 with open(args.carry, "w") as f:
                     json.dump(left, f)

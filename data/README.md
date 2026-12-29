@@ -201,6 +201,10 @@ once. A game is added only after its issue has been posted; if GitHub was down, 
 next pass posts it. If the commit recording it never lands, the router still won't
 repeat a game the open issue already names.
 
+A report settles only the kickoff that was missed. If the game is then postponed by 15
+minutes or more, it is watched again, its close can still be captured, and missing that
+one too is reported as "postponed, missed again".
+
 `watch` is `{game_id: {commence_time, away_team, home_team, saved_at}}` — kickoffs
 saved while still ahead. `/events` drops a game once it finishes, so when the
 schedule is unreadable from before kickoff until after the final whistle, this is the

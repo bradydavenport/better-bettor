@@ -151,6 +151,8 @@ def main():
     ap.add_argument("--ids", help="this run's sniped game_ids (.json)")
     ap.add_argument("--nfl", help="this run's nfl.json")
     ap.add_argument("--usage", help="this run's usage.json")
+    ap.add_argument("--no-state", action="store_true",
+                    help="leave sniped.json as origin has it: this run is a rehearsal")
     ap.add_argument("--data-dir", default="data",
                     help="destination directory (default: data)")
     args = ap.parse_args()
@@ -162,7 +164,7 @@ def main():
     if args.ids:
         n, msg = replay_ids(args.ids, d / "sniped.json")
         print(f"[replay] sniped.json: {msg}", file=sys.stderr)
-    if args.data_dir == ap.get_default("data_dir"):
+    if args.data_dir == ap.get_default("data_dir") and not args.no_state:
         print(f"[replay] {replay_state(REPO / 'data/sniped.json')}", file=sys.stderr)
     if args.nfl:
         print(f"[replay] {replay_newest(args.nfl, d / 'nfl.json', 'fetched_at')}",

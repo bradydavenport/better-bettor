@@ -30,6 +30,8 @@ for attempt in 1 2 3; do
   ARGS=()
   [ -f "$OUT/nfl.json"        ] && ARGS+=(--nfl   "$OUT/nfl.json")
   [ -f "$OUT/usage.json"      ] && ARGS+=(--usage "$OUT/usage.json")
+  # A rehearsal has nothing true to say about real closes.
+  [ "${TEST_MODE:-}" = "true" ] && ARGS+=(--no-state)
   # ${ARGS[@]+...}: an empty array is "unbound" to set -u in older bash.
   if ! python3 scripts/replay_outputs.py ${ARGS[@]+"${ARGS[@]}"}; then
     echo "::error::the replay failed; not pushing a partial result"

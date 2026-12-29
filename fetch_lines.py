@@ -153,14 +153,16 @@ def look_ahead(path, days, now=None):
     count is None when the kickoffs can't be read: then nobody knows, which is not
     the same as nothing being on.
     """
-    from scripts.close_gate import _parse
+    from scripts.close_gate import WATCH_MOVE_MIN, _parse
     now = now or datetime.now(timezone.utc)
+    # Smaller moves of a kickoff aren't saved, so one just gone by may still be ahead.
+    after = now - timedelta(minutes=WATCH_MOVE_MIN)
     try:
         watch = json.loads(Path(path).read_text()).get("watch")
         if watch is None:
             raise ValueError("it has no saved kickoffs")
         kicks = sorted(k for r in watch.values() if not r.get("moved_to")
-                       for k in [_parse(r.get("commence_time"))] if k and k > now)
+                       for k in [_parse(r.get("commence_time"))] if k and k > after)
     except (OSError, ValueError, AttributeError, TypeError) as e:
         print(f"::warning::saved kickoffs unreadable ({type(e).__name__}: {e}); an "
               f"empty reply will count as a fault")

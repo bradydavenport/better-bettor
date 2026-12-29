@@ -396,11 +396,20 @@ def merge_docs(ours, theirs):
                 < (bool(b.get("partial")), b.get("sniped_at") or ""))
 
     def more_tries(a, b):
+        ka, kb = _parse(a.get("commence_time")), _parse(b.get("commence_time"))
+        if ka and kb and not live_try(a, kb):       # one is for a kickoff that moved
+            return (a.get("last_at") or "") >= (b.get("last_at") or "")
         return ((a.get("paid") or 0, a.get("last_at") or "")
                 >= (b.get("paid") or 0, b.get("last_at") or ""))
 
+    def last_missed(a, b):
+        ka, kb = _parse(a.get("commence_time")), _parse(b.get("commence_time"))
+        if ka and kb and ka != kb:                  # postponed, then missed again
+            return ka > kb
+        return (a.get("reported_at") or "") < (b.get("reported_at") or "")
+
     pick("sniped", whole_then_earlier)
-    pick("missed", lambda a, b: (a.get("reported_at") or "") < (b.get("reported_at") or ""))
+    pick("missed", last_missed)
     pick("opener", fired_or_newer)
     pick("watch", lambda a, b: (a.get("saved_at") or "") >= (b.get("saved_at") or ""))
     pick("tries", more_tries)
@@ -409,8 +418,18 @@ def merge_docs(ours, theirs):
     return out
 
 
-def unresolved(watch, sniped, missed):
-    return {k: v for k, v in watch.items() if k not in sniped and k not in missed}
+def moved_on(miss, kickoff, slack=0):
+    """True when a game reported missed now kicks off more than `slack` minutes after
+    the kickoff that was missed: it was postponed, and its close can still be had."""
+    was = _parse((miss or {}).get("commence_time"))
+    return bool(was and kickoff and kickoff > was + timedelta(minutes=slack))
+
+
+def unresolved(entries, sniped, missed):
+    """Entries whose game is neither captured nor lost. A reported miss settles only
+    the kickoff it was for, so a postponed game's entries outlive it."""
+    return {k: v for k, v in entries.items() if k not in sniped
+            and (k not in missed or moved_on(missed[k], _parse(v.get("commence_time"))))}
 
 
 def opener_key(week):
@@ -568,12 +587,18 @@ def _matchup(e):
     return f"{e.get('away_team')} @ {e.get('home_team')}"
 
 
-def plan_watch(events, sniped, watch, now):
-    """Save the kickoff of every unsniped game still ahead. Returns (watch, changed)."""
+def plan_watch(events, sniped, watch, now, reported=None):
+    """Save the kickoff of every unsniped game still ahead. Returns (watch, changed).
+
+    One already reported missed is saved again only once it has really moved. A small
+    drift is the same kickoff, and must not be reported as a second miss."""
+    reported = reported or {}
     watch, changed = dict(watch), False
     for e in events:
         k = _parse(e.get("commence_time"))
         if not k or k <= now or not e.get("id") or e["id"] in sniped:
+            continue
+        if e["id"] in reported and not moved_on(reported[e["id"]], k, WATCH_MOVE_MIN):
             continue
         rec = watch.get(e["id"]) or {}
         old = _parse(rec.get("commence_time"))
@@ -601,7 +626,9 @@ def find_misses(events, started, sniped, reported, watch, now):
     found = {e.get("id"): (e, mins) for e, mins in started}
     moved = {}
     for gid, rec in watch.items():
-        if gid in sniped or gid in reported or gid in found or rec.get("moved_to"):
+        if gid in sniped or gid in found or rec.get("moved_to") or (
+                gid in reported
+                and not moved_on(reported[gid], _parse(rec.get("commence_time")))):
             continue
         e = listed.get(gid)
         k = _parse((e or rec).get("commence_time"))
@@ -873,7 +900,7 @@ def record_missed(args, now):
         return 0
     missed = load_missed(args.state)
     for gid, rec in pending.items():
-        missed.setdefault(gid, {**rec, "reported_at": _iso(now)})
+        missed[gid] = {**rec, "reported_at": _iso(now)}
     save_state(args.state, now=now, missed=missed)
     print(f"[ok] recorded {len(pending)} missed close(s) as reported", file=sys.stderr)
     return 0
@@ -944,6 +971,7 @@ def opener_verdict(args, at, reply, tries, alarms):
         f"in Postgres under `writer='opener'`, and the daily pulls carry on.\n\n"
         f"_An event: close this yourself. Each opener is reported once._",
         throttle_hours=0, auto_close=False))
+    alarms[-1].update(once_per=[args.mark_opener], carry=True)
     return True, found
 
 
@@ -1064,12 +1092,15 @@ def partial_alarm(partial):
         f"- **{_matchup(e)}** — kicks off {e['commence_time']}, missing "
         f"{', '.join(lacking)} after {rec['paid']} pull(s). {others(rec)} "
         f"game_id `{e['id']}`" for e, lacking, rec in partial)
-    return alarm(
+    rec = alarm(
         ALARM_PARTIAL, "[alarm] closing line only partly captured",
         f"{CLOSE_BOOK.title()} did not post every market for these games before "
         f"kickoff, so part of the close is missing. The rest is saved.\n\n{lines}\n\n"
         f"_An event: close this yourself. Each game is reported once._",
         throttle_hours=0, auto_close=False)
+    # Raised once, so it must be carried until posted; and if the push that records it
+    # never lands, the next run raises it again, so it must not be repeated either.
+    return {**rec, "once_per": [f"`{e['id']}`" for e, *_ in partial], "carry": True}
 
 
 def others(rec):
@@ -1333,7 +1364,7 @@ def run(args, now, alarms):
         return mark_sniped(args, now, in_horizon(events, h, now), _iso(h), sniped)
 
     missed, moved = find_misses(events, started, sniped, reported, state["watch"], now)
-    state["watch"], changed = plan_watch(events, sniped, state["watch"], now)
+    state["watch"], changed = plan_watch(events, sniped, state["watch"], now, reported)
     for old, new in moved.items():
         print(f"[ok] {_matchup(state['watch'][old])} was relisted under a new id "
               f"({old} -> {new}); following that one", file=sys.stderr)
@@ -1359,16 +1390,23 @@ def run(args, now, alarms):
 
     # Missed closes are EVENTS: each game is reported exactly once, so what has been
     # reported is remembered. No throttle: a genuinely new miss pages immediately.
-    fresh = [(e, mins) for e, mins in missed if e.get("id") not in reported]
+    # A game postponed after its miss was reported is saved in `watch` under its new
+    # kickoff, and missing that one too is news.
+    again = {gid for gid in reported if gid in state["watch"]}
+    fresh = [(e, mins) for e, mins in missed
+             if e.get("id") not in reported or e.get("id") in again]
+    names = {e.get("id"): (f"`{e.get('id')}` (postponed, missed again)"
+                           if e.get("id") in again else f"`{e.get('id')}`")
+             for e, _ in fresh}
     for e, mins in sorted(missed, key=lambda x: x[1]):
-        seen = "" if e.get("id") not in reported else " (already reported)"
+        seen = "" if e.get("id") in names else " (already reported)"
         print(f"::warning::missed close: {_matchup(e)} "
               f"kicked off {ago(mins)} ago and was never sniped{seen}")
 
     if fresh:
         lines = "\n".join(
             f"- **{_matchup(e)}** — kicked off "
-            f"{e.get('commence_time')} ({ago(mins)} ago), game_id `{e.get('id')}`"
+            f"{e.get('commence_time')} ({ago(mins)} ago), game_id {names[e.get('id')]}"
             f"{saved_note(tries, e)}"
             for e, mins in sorted(fresh, key=lambda x: x[1]))
         alarms.append(alarm(
@@ -1385,9 +1423,13 @@ def run(args, now, alarms):
             f"event, not a condition, so it never 'recovers'. Each game is "
             f"reported once._",
             throttle_hours=0, auto_close=False))
-        alarms[-1]["once_per"] = [f"`{e.get('id')}`" for e, _ in fresh]
-        pending = {e["id"]: {"commence_time": e.get("commence_time"),
-                             "matchup": _matchup(e)} for e, _ in fresh}
+        alarms[-1]["once_per"] = list(names.values())
+        # The latest kickoff we knew of: one that drifted earlier than its saved time
+        # must not look postponed.
+        pending = {e["id"]: {"commence_time": max(
+            (r["commence_time"] for r in (e, state["watch"].get(e["id"]),
+                                          tries.get(e["id"])) if r),
+            key=_parse), "matchup": _matchup(e)} for e, _ in fresh}
         if args.missed_out:
             Path(args.missed_out).write_text(json.dumps(pending, indent=2) + "\n")
         else:

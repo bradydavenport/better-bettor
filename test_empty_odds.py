@@ -209,6 +209,85 @@ class TestCloses(Odds):
         self.assertEqual(self.pulls(), 4)
         self.assertNotIn("partial", self.w.state()["sniped"]["g"])
 
+    def commits(self):
+        return len(self.w.git(self.w.td / "origin.git", "rev-list", "main").split())
+
+    def postponed(self, minutes, odds):
+        """Missed and reported, then moved `minutes` past the old kickoff. Runs until
+        well after the new one. Returns (credits, commits) spent on it."""
+        g = self.w.game("g", 0.3)
+        self.w.game("other", 200, home="X", away="Y")
+        self.w.odds = drop("g", "pinnacle")
+        self.w.snipe()
+        self.assertEqual(self.w.pages(MISSED, "`g`"), 1)
+        g["commence_time"] = iso(self.w.now() + timedelta(minutes=minutes))
+        self.w.odds, self.w.credits, commits = odds, 0, self.commits()
+        for _ in range(12):
+            self.w.script = lambda kind: "500" if self.w.credits > 30 else None
+            self.w.snipe()
+            self.w.advance(minutes=max(3, minutes / 8))
+        return self.w.credits, self.commits() - commits
+
+    def test_postponed_after_a_reported_miss_and_missed_again(self):
+        """The report used to wipe the count on every pass: a paid pull every few
+        seconds until the new kickoff."""
+        credits, commits = self.postponed(90, drop("g", "pinnacle"))
+        self.assertEqual(credits, 9)
+        self.assertLess(commits, 9, "a commit on every pass")
+        self.assertEqual(self.w.pages(MISSED, "`g` (postponed, missed again)"), 1)
+        self.assertEqual(self.w.pages(MISSED, "`g`"), 2)
+
+    def test_postponed_after_a_reported_miss_then_captured(self):
+        self.assertEqual(self.postponed(90, lambda games: games)[0], 3)
+        self.assertIn("g", self.w.state()["sniped"])
+        self.assertEqual(self.w.pages(MISSED, "`g`"), 1)
+
+    def test_a_small_delay_after_a_reported_miss(self):
+        """Still worth a pull, but it is the same miss."""
+        credits, commits = self.postponed(9, drop("g", "pinnacle"))
+        self.assertLessEqual(credits, 3)
+        self.assertLess(commits, 6)
+        self.assertEqual(self.w.pages(MISSED, "`g`"), 1)
+
+    def test_a_kickoff_that_drifts_earlier_is_reported_once(self):
+        g = self.w.game("g", 0.3)
+        self.w.odds = drop("g", "pinnacle")
+        self.w.snipe(NO_POLL="true")
+        g["commence_time"] = iso(gate._parse(g["commence_time"]) - timedelta(minutes=8))
+        self.w.advance(minutes=20)
+        for _ in range(4):
+            self.w.snipe(NO_POLL="true")
+            self.w.advance(minutes=10)
+        self.assertEqual(self.w.pages(MISSED, "`g`"), 1)
+
+    def test_a_push_that_fails_keeps_the_count_and_lands_later(self):
+        """The run used to die there, forget what it had paid, and pay again."""
+        self.w.game("g", 0.7)
+        self.w.game("other", 200, home="X", away="Y")
+        self.w.odds = drop("g", "pinnacle")
+        self.w.snipe(DRY_RUN="true")            # saves the kickoffs first
+        hook = self.w.td / "origin.git/hooks/pre-receive"
+
+        def script(kind):
+            if kind == "odds" and self.pulls() == 1:
+                self.w.reject_pushes()
+            elif kind == "events" and self.w.hits[-3:] == ["odds", "events", "events"]:
+                hook.unlink(missing_ok=True)
+        self.w.script = script
+        self.assertEqual(self.w.snipe(), 0, self.w.log[-1500:])
+        self.assertIn("could not push this pull", self.w.log)
+        self.assertEqual((self.pulls(), self.w.credits), (3, 9))
+        self.assertEqual(self.w.pages(MISSED, "`g`"), 1)
+
+    def test_a_partial_close_whose_push_never_lands_is_not_reported_twice(self):
+        self.w.game("g", 0.15)
+        self.w.odds = drop("g", "pinnacle", "totals")
+        self.w.snipe(DRY_RUN="true")
+        self.w.reject_pushes()
+        for _ in range(2):
+            self.assertEqual(self.w.snipe(NO_POLL="true"), 1)
+        self.assertEqual(self.w.pages(PARTIAL, "`g`"), 1)
+
     def test_too_close_to_kickoff_for_another_try(self):
         self.w.game("g", 0.15)
         self.w.odds = drop("g", "pinnacle", "totals")
@@ -368,6 +447,8 @@ class TestLookAhead(unittest.TestCase):
         self.assertEqual(self.look(), (12, 0))
         self.assertEqual(self.look(-5), (12, 0))
         self.assertEqual(self.look(24 * 50, days=0), (0, 1))
+        self.assertEqual(self.look(-0.2), (12, 1), "may have drifted 12 minutes")
+        self.assertEqual(self.look(-0.3), (12, 0))
 
 
 class TestPricedMarkets(unittest.TestCase):
@@ -600,6 +681,24 @@ class TestMergeTries(unittest.TestCase):
             self.assertEqual({k: r["paid"] for k, r in got["tries"].items()},
                              {"g": 2, "opener:W2": 1})
 
+    def test_a_moved_kickoffs_newer_count_wins(self):
+        old = {"tries": {"g": {"paid": 3, "last_at": "1",
+                               "commence_time": "2026-12-27T18:00:00Z"}}}
+        new = {"tries": {"g": {"paid": 1, "last_at": "2",
+                               "commence_time": "2026-12-27T21:00:00Z"}}}
+        for got in (gate.merge_docs(old, new), gate.merge_docs(new, old)):
+            self.assertEqual(got["tries"]["g"]["paid"], 1)
+
+    def test_a_reported_miss_settles_only_its_own_kickoff(self):
+        early, late = ({"commence_time": f"2026-12-27T{h}:00:00Z", "reported_at": r}
+                       for h, r in (("18", "1"), ("21", "2")))
+        doc = {"tries": {"g": {**late, "paid": 2}}, "watch": {"g": late}}
+        got = gate.merge_docs(doc, {"missed": {"g": early}})
+        self.assertEqual((list(got["tries"]), list(got["watch"])), (["g"], ["g"]))
+        for a, b in ((early, late), (late, early)):
+            got = gate.merge_docs({**doc, "missed": {"g": a}}, {"missed": {"g": b}})
+            self.assertEqual((got["tries"], got["watch"]), ({}, {}))
+
     def test_a_whole_close_beats_a_partial_one(self):
         a = {"sniped": {"g": {"sniped_at": "1", "partial": ["totals"]}}}
         b = {"sniped": {"g": {"sniped_at": "2"}}}
@@ -640,6 +739,18 @@ class TestRehearsalCheck(Odds):
         self.rehearse(job)
         self.assertIn("[replay]", self.w.log)
         self.assertEqual(self.check(job), 0, self.w.log[-800:])
+
+    def test_a_replay_leaves_mains_state_exactly_as_it_was(self):
+        """An older checkout can know of things main has since pruned."""
+        self.w.on_main(lambda d: self.w.write(d / "data/sniped.json", {
+            "sniped": {"old": {"sniped_at": "1"}}, "watch": {}}))
+        job = self.w.checkout()
+        self.w.on_main(lambda d: self.w.write(d / "data/sniped.json",
+                                              {"sniped": {}, "watch": {}}))
+        self.rehearse(job)
+        self.assertIn("[replay]", self.w.log)
+        self.assertEqual(self.check(job), 0, self.w.log[-800:])
+        self.assertEqual(self.w.state()["sniped"], {})
 
     def test_every_kind_of_leak_is_caught(self):
         for how in ("edited", "staged", "committed", "pushed", "pushed then reset"):
