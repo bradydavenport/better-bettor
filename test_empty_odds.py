@@ -242,7 +242,7 @@ class TestCloses(Odds):
         credits, commits = self.postponed(90, drop("g", "pinnacle"))
         self.assertEqual(credits, 9)
         self.assertLess(commits, 9, "a commit on every pass")
-        self.assertEqual(self.w.pages(MISSED, "`g` (postponed, missed again)"), 1)
+        self.assertEqual(self.w.pages(MISSED, "`g` (postponed to "), 1)
         self.assertEqual(self.w.pages(MISSED, "`g`"), 2)
 
     def test_postponed_after_a_reported_miss_then_captured(self):
@@ -266,6 +266,22 @@ class TestCloses(Odds):
         for _ in range(4):
             self.w.snipe(NO_POLL="true")
             self.w.advance(minutes=10)
+        self.assertEqual(self.w.pages(MISSED, "`g`"), 1)
+
+    def test_a_kickoff_that_drifts_back_does_not_restart_the_count(self):
+        """Saved 12 minutes later than listed, reported missed, then ahead again."""
+        g = self.w.game("g", 0.4)
+        self.w.snipe(DRY_RUN="true")
+        late = gate._parse(g["commence_time"])
+        g["commence_time"] = iso(late - timedelta(minutes=12))
+        self.w.odds = drop("g", "pinnacle")
+        self.w.snipe()
+        self.assertEqual(self.w.pages(MISSED, "`g`"), 1)
+        g["commence_time"] = iso(late)
+        self.assertGreater(late, self.w.now() + timedelta(minutes=9))
+        self.w.script = lambda kind: "500" if self.w.credits > 30 else None
+        self.w.snipe()
+        self.assertLessEqual(self.w.credits, 9)
         self.assertEqual(self.w.pages(MISSED, "`g`"), 1)
 
     def test_a_push_that_fails_keeps_the_count_and_lands_later(self):
@@ -681,10 +697,10 @@ class TestNextSlate(unittest.TestCase):
 class TestMergeTries(unittest.TestCase):
 
     def test_the_higher_count_wins_and_settled_ones_go(self):
-        a = {"tries": {"g": {"paid": 2, "last_at": "1"}, "s": {"paid": 1}, "m": {"paid": 1},
+        a = {"tries": {"g": {"paid": 2, "last_at": "1"}, "s": {"paid": 1},
                        "opener:W1": {"paid": 1}, "opener:W2": {"paid": 1}}}
         b = {"tries": {"g": {"paid": 1, "last_at": "9"}}, "sniped": {"s": {}},
-             "missed": {"m": {}}, "opener": {"W1": {"triggered_at": "x"}, "W2": {}}}
+             "opener": {"W1": {"triggered_at": "x"}, "W2": {}}}
         for got in (gate.merge_docs(a, b), gate.merge_docs(b, a)):
             self.assertEqual({k: r["paid"] for k, r in got["tries"].items()},
                              {"g": 2, "opener:W2": 1})
@@ -705,7 +721,8 @@ class TestMergeTries(unittest.TestCase):
         self.assertEqual((list(got["tries"]), list(got["watch"])), (["g"], ["g"]))
         for a, b in ((early, late), (late, early)):
             got = gate.merge_docs({**doc, "missed": {"g": a}}, {"missed": {"g": b}})
-            self.assertEqual((got["tries"], got["watch"]), ({}, {}))
+            self.assertEqual(got["watch"], {})
+            self.assertEqual(got["tries"]["g"]["paid"], 2, "a miss never erases a count")
 
     def test_a_whole_close_beats_a_partial_one(self):
         a = {"sniped": {"g": {"sniped_at": "1", "partial": ["totals"]}}}

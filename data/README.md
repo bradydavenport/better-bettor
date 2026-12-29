@@ -72,7 +72,9 @@ would be answered with a line days old. The view takes only `writer = 'snipe-clo
 before kickoff, and at most 90 minutes before it.
 
 - `lead_minutes` is how long before kickoff the price was seen.
-- **A game that isn't there has no close**: it hasn't kicked off, or it was missed. A
+- **A game that isn't there has no close**: it hasn't kicked off, it was missed, or it
+  was delayed by half an hour or more *after* its close was captured. That last kind
+  isn't pulled again or reported; it had not happened in 192 games as of 2026-12-29. A
   market that isn't there was never posted (`alarm:partial-close` if it was Pinnacle's).
 - `commence_time` is the API's latest word, which can drift by a few minutes. A game
   suspended and resumed another day would be judged by the later time.
@@ -192,8 +194,10 @@ game.** Otherwise:
 
 `tries` is where that count lives: `{game_id: {commence_time, matchup, paid, last_at,
 pinnacle, other_books}}`, and `opener:<week>` for an opener. It is saved so a new run
-can't start the count again. If the kickoff moves 15 minutes or more, the count starts
-over. An entry leaves once its game or opener is settled.
+can't start the count again; if pushes keep failing, that run goes red and the next one
+does start again. If the kickoff moves 15 minutes or more, the count starts over. An
+entry leaves once its game is captured or its opener is done, or after 14 days. A
+reported miss does **not** remove it: the kickoff can still move back ahead.
 
 `missed` is `{game_id: {commence_time, matchup, reported_at}}` — games whose close
 was never captured **and whose miss has already been reported**, so each is reported
@@ -203,7 +207,7 @@ repeat a game the open issue already names.
 
 A report settles only the kickoff that was missed. If the game is then postponed by 15
 minutes or more, it is watched again, its close can still be captured, and missing that
-one too is reported as "postponed, missed again".
+one too is reported.
 
 `watch` is `{game_id: {commence_time, away_team, home_team, saved_at}}` — kickoffs
 saved while still ahead. `/events` drops a game once it finishes, so when the

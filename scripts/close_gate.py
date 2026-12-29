@@ -414,7 +414,7 @@ def merge_docs(ours, theirs):
     pick("watch", lambda a, b: (a.get("saved_at") or "") >= (b.get("saved_at") or ""))
     pick("tries", more_tries)
     out["watch"] = unresolved(out["watch"], out["sniped"], out["missed"])
-    out["tries"] = open_tries(out["tries"], out["sniped"], out["missed"], out["opener"])
+    out["tries"] = open_tries(out["tries"], out["sniped"], out["opener"])
     return out
 
 
@@ -436,10 +436,13 @@ def opener_key(week):
     return f"opener:{week}"
 
 
-def open_tries(tries, sniped, missed, opener):
-    """Tries whose game or opener is not settled yet."""
+def open_tries(tries, sniped, opener):
+    """Tries whose game is not captured, or whose opener is not done.
+
+    A reported miss does not remove them. Its kickoff can move back ahead of us, and a
+    lost count means paying for the same game again on every pass."""
     done = {opener_key(w) for w, r in opener.items() if r.get("triggered_at")}
-    return {k: v for k, v in unresolved(tries, sniped, missed).items() if k not in done}
+    return {k: v for k, v in tries.items() if k not in sniped and k not in done}
 
 
 _KEEP = object()        # "leave this map as it is on disk"
@@ -488,7 +491,7 @@ def save_state(path, sniped=_KEEP, now=None, missed=_KEEP, opener=_KEEP,
     kept_opener = {k: rec for k, rec in (opener or {}).items()
                    if (_parse(rec.get("fire_at")) or now) >= cutoff}
     kept_tries = {k: rec for k, rec in
-                  open_tries(tries or {}, sniped, missed or {}, opener or {}).items()
+                  open_tries(tries or {}, sniped, opener or {}).items()
                   if (_parse(rec.get("last_at")) or now) >= cutoff}
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -524,7 +527,7 @@ def save_state(path, sniped=_KEEP, now=None, missed=_KEEP, opener=_KEEP,
             "tries_note": ("paid pulls that came back without everything a close or "
                            f"an opener needs, at most {PAID_TRIES} each. Saved so a "
                            "new run cannot start the count again. An entry leaves "
-                           "when its game or opener is settled."),
+                           "when its game is captured or its opener is done."),
         },
         "sniped": dict(sorted(kept.items(), key=lambda kv: kv[1].get("commence_time") or "")),
         "missed": dict(sorted(kept_missed.items(),
@@ -1395,7 +1398,8 @@ def run(args, now, alarms):
     again = {gid for gid in reported if gid in state["watch"]}
     fresh = [(e, mins) for e, mins in missed
              if e.get("id") not in reported or e.get("id") in again]
-    names = {e.get("id"): (f"`{e.get('id')}` (postponed, missed again)"
+    names = {e.get("id"): (f"`{e.get('id')}` (postponed to "
+                           f"{state['watch'][e['id']]['commence_time']}, missed again)"
                            if e.get("id") in again else f"`{e.get('id')}`")
              for e, _ in fresh}
     for e, mins in sorted(missed, key=lambda x: x[1]):
