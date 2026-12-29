@@ -320,9 +320,9 @@ class TestCloses(Odds):
         self.assertEqual(self.w.open_labels(), {PARTIAL})
 
     def test_a_retry_does_not_unmark_or_recount_the_games_already_captured(self):
-        self.w.game("g", 0.7)
-        self.w.game("mate", 0.7, home="X", away="Y")
-        first, then = drop("g"), drop("mate")
+        self.w.game("g", 0.36)              # so the retry is each game's last chance
+        self.w.game("mate", 0.36, home="X", away="Y")
+        first, then = drop("g"), drop("mate", "pinnacle", "totals")
         self.w.odds = lambda games: first(games) if self.pulls() == 1 else then(games)
         self.w.snipe()
         self.assertEqual(self.pulls(), 2)
@@ -573,12 +573,12 @@ class TestOpener(Odds):
     def test_less_than_half_is_retried_reported_once_and_stopped(self):
         self.sunday(self.SUN, *self.week_of(self.SUN, 14))
         self.w.odds = self.only("betmgm", 6)
-        start = self.w.now()
+        at = self.times()
         for _ in range(9):
             self.assertEqual(self.w.snipe(), 0, self.w.log[-1500:])
             self.w.advance(minutes=5)
         self.assertEqual((self.pulls(), self.w.credits), (3, 9))
-        self.assertGreater(self.w.now() - start, timedelta(minutes=20))
+        self.assertTrue(all(b - a >= 10 for a, b in zip(at, at[1:])), at)
         self.assertIn("betmgm has 6 of next week's 14", self.rec()["incomplete"])
         self.assertEqual(self.w.pages(OPENER, "betmgm has 6"), 1)
         self.assertEqual(self.w.open_labels(), {OPENER})
@@ -655,6 +655,7 @@ class TestOpener(Odds):
         """13.8 days ahead: a 12-day pull would come back empty and page."""
         self.sunday(self.CHAMP_SUN, self.SUPER_BOWL, monday=False)
         self.quiet_and_done()
+        self.assertIn("1 of next week's 1 listed games", self.first)
         self.assertEqual(self.nfl()["_meta"]["game_count"], 1)
         for day in range(1, 14):          # and the daily pulls through the gap
             self.at(self.CHAMP_SUN + timedelta(days=day, hours=-10))
@@ -827,6 +828,13 @@ class TestOldLoop(Odds):
             self.assertEqual(self.w.snipe(script=self.old_loop()), 0, self.w.log[-1500:])
             self.assertIn("g", self.w.state()["sniped"])
             self.w.game("g2", 2, home="X", away="Y")
+
+    def test_its_late_pull_is_a_miss_not_a_close(self):
+        self.w.game("g", 0.1)
+        self.w.script = lambda kind: self.w.advance(minutes=10) if kind == "odds" else None
+        self.w.snipe(script=self.old_loop())
+        self.assertNotIn("g", self.w.state()["sniped"])
+        self.assertEqual(self.w.pages(MISSED, "`g`"), 1)
 
     def test_it_respects_a_count_already_saved(self):
         self.w.game("g", 0.7)
