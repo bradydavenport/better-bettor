@@ -17,7 +17,10 @@ ALARM RECORD
      "body":  "...",
      "state": "firing" | "clear",
      "throttle_hours": 24,       # 0 = comment every time it fires
-     "auto_close": true}
+     "auto_close": true,
+     "once_per": ["`<game_id>`"]}  # optional: skip if the open issue already says
+                                   # every one of these. The caller's own memory of
+                                   # what it reported can be lost with a failed push.
 
 BEHAVIOUR
 ---------
@@ -50,6 +53,9 @@ NEVER FAILS
 Always exits 0. Alarm plumbing must not turn a successful data pull into a failed
 run, and a broken `gh` must not cost a pull we already paid credits for. Issues
 are the alarm channel; the run status is not.
+
+A caller that must know whether an alarm got out passes --routed-out and reads back
+the labels that did. The file is written even when nothing was routed.
 """
 
 import argparse
@@ -58,6 +64,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 
 DEFAULT_THROTTLE_HOURS = 24
@@ -126,7 +133,10 @@ class Gh:
             print(f"[dry-run] would run: {' '.join(cmd)}", file=sys.stderr)
             return ""
         try:
-            r = subprocess.run(cmd, input=stdin, capture_output=True, text=True)
+            r = subprocess.run(cmd, input=stdin, capture_output=True, text=True,
+                               timeout=60)
+        except subprocess.TimeoutExpired:
+            raise GhTimeout(f"{' '.join(cmd[:3])} timed out")
         except OSError as e:
             # gh missing or not executable. A GhError here is handled the same as
             # any other gh failure: warn, route nothing, exit 0.
@@ -155,6 +165,16 @@ class Gh:
         stamps = [s for s in stamps if s] or [_parse(created_at)]
         return max([s for s in stamps if s], default=None)
 
+    def text(self, number):
+        """Everything said on an issue so far."""
+        out = self._run(["issue", "view", str(number), "--json", "body,comments"])
+        try:
+            doc = json.loads(out or "{}") or {}
+        except ValueError:
+            return ""
+        return "\n".join([doc.get("body") or "",
+                          *(c.get("body") or "" for c in doc.get("comments") or [])])
+
     def ensure_label(self, label, description=""):
         try:
             self._run(["label", "create", label, "--color", LABEL_COLOR,
@@ -169,6 +189,8 @@ class Gh:
             try:
                 out = self._run(args + ["--assignee", self.assignee],
                                 stdin=body, mutating=True)
+            except GhTimeout:
+                raise          # it may have been created; a second try could double it
             except GhError as e:
                 # gh refuses an assignee who is not an assignable collaborator.
                 # An un-assigned alarm still beats no alarm, so fall back rather
@@ -190,6 +212,10 @@ class Gh:
 
 class GhError(RuntimeError):
     pass
+
+
+class GhTimeout(GhError):
+    """No answer. Unlike any other failure, the request may have gone through."""
 
 
 def find_open(issues, label):
@@ -255,6 +281,11 @@ def handle(gh, rec, issues, now, outputs=None):
                f"{label}: FIRING -> opened a new issue"
 
     n = existing["number"]
+    once_per = rec.get("once_per")
+    if once_per:
+        said = gh.text(n)
+        if all(x in said for x in once_per):
+            return f"{label}: already on #{n} — not repeating it"
     if throttle:
         last = gh.latest_activity(n, existing.get("createdAt"))
         if last and now - last < timedelta(hours=throttle):
@@ -279,25 +310,56 @@ def main():
                     help="GitHub user to assign and @mention on every alarm "
                          "(default: $ALARM_ASSIGNEE). Without this, alarms open "
                          "issues that generate no push notification.")
+    ap.add_argument("--routed-out", default=None,
+                    help="write the labels of FIRING alarms that reached an issue "
+                         "here (JSON list)")
+    ap.add_argument("--carry", default=None, metavar="FILE",
+                    help="keep event alarms that could not be posted here, and try "
+                         "them again on the next call with the same FILE. An event is "
+                         "detected once, so nothing else would raise it again")
     ap.add_argument("--dry-run", action="store_true",
                     help="read state but make no changes")
     ap.add_argument("--now", default=None, help="override the clock — for tests")
     args = ap.parse_args()
 
     now = _parse(args.now) or _now()
-
+    routed, posted = [], []
+    carried = load_records(args.carry) if args.carry else []
+    records = carried + load_records(args.from_file)
     try:
-        with open(args.from_file) as f:
+        return route(args, now, records, routed, posted)
+    finally:
+        if args.carry:
+            # Not `once_per` ones: their detector raises them until they are recorded.
+            left = [r for r in records if not any(r is p for p in posted)
+                    and r.get("auto_close") is False and not r.get("once_per")]
+            if left:
+                with open(args.carry, "w") as f:
+                    json.dump(left, f)
+            elif os.path.exists(args.carry):
+                os.remove(args.carry)
+        if args.routed_out:
+            with open(args.routed_out, "w") as f:
+                json.dump(routed, f)
+
+
+def load_records(path):
+    try:
+        with open(path) as f:
             records = json.load(f)
     except FileNotFoundError:
-        print("[ok] no alarms file — nothing to route", file=sys.stderr)
-        return 0
+        print(f"[ok] no {os.path.basename(path)} — nothing to route", file=sys.stderr)
+        return []
     except ValueError as e:
-        print(f"::warning::alarm router: {args.from_file} is not valid JSON ({e})")
-        return 0
+        print(f"::warning::alarm router: {path} is not valid JSON ({e})")
+        return []
     if not isinstance(records, list):
-        print("::warning::alarm router: alarms file is not a list")
-        return 0
+        print(f"::warning::alarm router: {path} is not a list")
+        return []
+    return records
+
+
+def route(args, now, records, routed, posted):
     if not records:
         print("[ok] no alarm records", file=sys.stderr)
         return 0
@@ -314,7 +376,14 @@ def main():
     gh = Gh(args.gh_bin, repo=args.repo, dry_run=args.dry_run,
             assignee=args.assignee)
     try:
-        issues = gh.open_issues()
+        for attempt in range(1, 4):
+            try:
+                issues = gh.open_issues()
+                break
+            except GhError:                  # read-only, so safe to repeat
+                if attempt == 3:
+                    raise
+                time.sleep(2)
     except GhError as e:
         print(f"::warning::alarm router: could not list issues ({e}); alarms "
               f"were detected but not routed")
@@ -327,6 +396,9 @@ def main():
     for rec in records:
         try:
             print(f"     {handle(gh, rec, issues, now, outputs)}", file=sys.stderr)
+            posted.append(rec)
+            if (rec.get("state") or "firing").lower() == "firing" and not args.dry_run:
+                routed.append(rec.get("label"))
         except GhError as e:
             # One broken record must not stop the others, and must not fail the run.
             print(f"::warning::alarm router: {rec.get('label')} failed: {e}")

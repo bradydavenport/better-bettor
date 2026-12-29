@@ -48,9 +48,11 @@ against, because a missed close cannot be recovered later.
 """
 
 import argparse
+import http.client
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -59,12 +61,24 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from scripts import odds_api  # noqa: E402
 from scripts.last_pull import MARKETS, OriginError, by_market, read_origin  # noqa: E402
+from scripts.odds_api import ApiError  # noqa: E402
 
 EVENTS_URL = "https://api.the-odds-api.com/v4/sports/{sport}/events"
 DEFAULT_STATE = "data/sniped.json"
 PRUNE_DAYS = 14
 MISS_LOOKBACK_HOURS = 6
+
+# A game that starts and finishes while /events is unreadable is never listed
+# again, so its kickoff is saved while it is still ahead. See find_misses().
+WATCH_MOVE_MIN = 15               # kickoffs drift a few minutes; don't commit that
+RELIST_DAYS = 4                   # same matchup, new id: a postponement. A playoff
+                                  # rematch is at least 6 days later.
+# Continuous /events failure before it pages. The close window is 45 minutes, so
+# this leaves 30 when an outage starts just as one opens.
+OUTAGE_PAGE_MIN = 15
+KEY_RETRIES = 3                   # one 401 can be a fault at their end
 
 # ---- opener gate -------------------------------------------------------- #
 # NFL lines for the next week open after the current Sunday's last game. The
@@ -102,7 +116,7 @@ def _api_key():
     the no-op path needs no `pip install`, and CI runs it before dependencies
     exist. In Actions the key arrives as an env var and .env is never present.
     """
-    key = os.getenv("ODDS_API_KEY")
+    key = (os.getenv("ODDS_API_KEY") or "").strip()
     if key:
         return key
     env = Path(__file__).resolve().parent.parent / ".env"
@@ -153,10 +167,6 @@ def _parse(s):
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-class GateError(RuntimeError):
-    """Upstream failed. The gate closes; it never guesses a schedule."""
-
-
 def fetch_events(sport, api_key):
     url = EVENTS_URL.format(sport=sport) + "?" + urllib.parse.urlencode(
         {"apiKey": api_key})
@@ -172,35 +182,57 @@ def fetch_events(sport, api_key):
                       f"revisit the gate's schedule source.")
             return json.loads(r.read().decode())
     except urllib.error.HTTPError as e:
-        if e.code == 429:
-            # No rate limit is documented and a 20-call burst passed cleanly, but
-            # if an undocumented one exists, a closed gate is the safe failure.
-            raise GateError("rate limited (HTTP 429) — gate closed for this run")
-        raise GateError(f"/events HTTP {e.code}: {e.read()[:200]!r}")
-    except (urllib.error.URLError, ValueError, TimeoutError) as e:
-        raise GateError(f"/events unreachable: {e}")
+        try:
+            body = e.read()
+        except (OSError, http.client.HTTPException):
+            body = b""
+        raise odds_api.from_response(e.code, body) from None
+    # URLError and timeouts are OSErrors; a connection dropped mid-reply is an
+    # HTTPException or a bare ConnectionResetError, which used to crash the gate.
+    except (OSError, http.client.HTTPException, ValueError) as e:
+        raise odds_api.from_exception(e) from None
+
+
+def read_schedule(sport, tries=KEY_RETRIES, delay=5):
+    """The /events list, or ApiError. A rejected key is retried before it counts."""
+    key = _api_key()
+    if not key:
+        raise odds_api.missing_key()
+    for attempt in range(1, tries + 1):
+        try:
+            events = fetch_events(sport, key)
+            break
+        except ApiError as e:
+            if e.kind not in odds_api.KEY_KINDS or attempt == tries:
+                raise
+            print(f"[note] {e.what}; trying again ({attempt}/{tries})",
+                  file=sys.stderr)
+            time.sleep(delay)
+    if not isinstance(events, list) or not all(isinstance(e, dict) for e in events):
+        raise ApiError(odds_api.DOWN, "a reply that is not a list of games")
+    return events
 
 
 def load_state_ref(ref):
-    """sniped map as committed at `ref`, e.g. origin/main:data/sniped.json.
+    """The whole state document as committed at `ref`, or {}.
 
-    A poller lives for hours, so its checkout goes stale. Another run finishing a
-    snipe pushes to origin, and only this read sees it. The concurrency group
-    stops two runs pulling simultaneously; THIS is what stops the run that starts
-    after a poller from re-pulling a game the poller already took.
+    A poller lives for hours, and a queued run checks out the commit it was queued
+    on, so either can be missing snipes, reported misses and saved kickoffs that
+    another run has pushed. Only this read sees them.
     """
     import subprocess
     try:
-        subprocess.run(["git", "fetch", "-q", "origin"], capture_output=True,
-                       timeout=60)
+        f = subprocess.run(["git", "fetch", "-q", "origin"], capture_output=True,
+                           timeout=60)
+        if f.returncode != 0:
+            print("::warning::could not fetch origin; using the last copy of the snipe "
+                  "state this job has")
         r = subprocess.run(["git", "show", ref], capture_output=True, text=True,
                            timeout=60)
-        if r.returncode != 0:
-            return {}
-        doc = json.loads(r.stdout)
+        doc = json.loads(r.stdout) if r.returncode == 0 else {}
     except Exception:                          # noqa: BLE001
         return {}
-    return (doc.get("sniped") or {}) if isinstance(doc, dict) else {}
+    return doc if isinstance(doc, dict) else {}
 
 
 def load_state(path):
@@ -314,10 +346,61 @@ def load_missed(path):
     return (doc.get("missed") or {}) if isinstance(doc, dict) else {}
 
 
+STATE_MAPS = ("sniped", "missed", "opener", "watch")
+
+
+def state_of(doc):
+    """The four maps of a state document, each a dict whatever the file held."""
+    doc = doc if isinstance(doc, dict) else {}
+    return {m: dict(doc.get(m) or {}) for m in STATE_MAPS}
+
+
+def load_doc(path):
+    try:
+        return state_of(json.loads(Path(path).read_text()))
+    except (FileNotFoundError, ValueError):
+        return state_of({})
+
+
+def merge_docs(ours, theirs):
+    """Both sides' knowledge, for two copies of the state that drifted apart.
+
+    Used by the gate (this checkout + origin/main) and by replay_outputs.py after a
+    rejected push. Snipes and reported misses only accumulate, earliest first. An
+    opener that has fired stays fired. For a saved kickoff, the newest save wins.
+    """
+    ours, theirs = state_of(ours), state_of(theirs)
+    out = state_of({})
+
+    def pick(m, better):
+        for k in {**theirs[m], **ours[m]}:
+            a, b = ours[m].get(k), theirs[m].get(k)
+            out[m][k] = (a if b is None else b if a is None else
+                         a if better(a, b) else b)
+
+    def fired_or_newer(a, b):
+        fa, fb = a.get("triggered_at"), b.get("triggered_at")
+        if fa or fb:
+            return bool(fa) and (not fb or fa <= fb)
+        return (a.get("computed_at") or "") >= (b.get("computed_at") or "")
+
+    pick("sniped", lambda a, b: (a.get("sniped_at") or "") < (b.get("sniped_at") or ""))
+    pick("missed", lambda a, b: (a.get("reported_at") or "") < (b.get("reported_at") or ""))
+    pick("opener", fired_or_newer)
+    pick("watch", lambda a, b: (a.get("saved_at") or "") >= (b.get("saved_at") or ""))
+    out["watch"] = unresolved(out["watch"], out["sniped"], out["missed"])
+    return out
+
+
+def unresolved(watch, sniped, missed):
+    return {k: v for k, v in watch.items() if k not in sniped and k not in missed}
+
+
 _KEEP = object()        # "leave this map as it is on disk"
 
 
-def save_state(path, sniped=_KEEP, now=None, missed=_KEEP, opener=_KEEP):
+def save_state(path, sniped=_KEEP, now=None, missed=_KEEP, opener=_KEEP,
+               watch=_KEEP):
     """Write the state file, MERGING: a map you do not pass is read from disk.
 
     This used to default each map to None, which silently erased it. Every
@@ -336,13 +419,24 @@ def save_state(path, sniped=_KEEP, now=None, missed=_KEEP, opener=_KEEP):
         missed = load_missed(path)
     if opener is _KEEP:
         opener = load_opener(path)
+    if watch is _KEEP:
+        watch = load_doc(path)["watch"]
 
     cutoff = now - timedelta(days=PRUNE_DAYS)
     kept = {gid: rec for gid, rec in sniped.items()
             if (_parse(rec.get("commence_time")) or now) >= cutoff}
     pruned = len(sniped) - len(kept)
+    # By when it was REPORTED: after a long outage the kickoff can already be older
+    # than the cutoff, and forgetting the report would let it be reported again.
     kept_missed = {gid: rec for gid, rec in (missed or {}).items()
-                   if (_parse(rec.get("commence_time")) or now) >= cutoff}
+                   if (_parse(rec.get("reported_at"))
+                       or _parse(rec.get("commence_time")) or now) >= cutoff}
+    # Never dropped by age: only a snipe or a posted report settles a game. The one
+    # exception is a game that moved to a new id, which is followed there instead.
+    kept_watch = {gid: rec for gid, rec in
+                  unresolved(watch or {}, sniped, missed or {}).items()
+                  if not rec.get("moved_to")
+                  or (_parse(rec.get("saved_at")) or now) >= cutoff}
     kept_opener = {k: rec for k, rec in (opener or {}).items()
                    if (_parse(rec.get("fire_at")) or now) >= cutoff}
     p = Path(path)
@@ -371,11 +465,18 @@ def save_state(path, sniped=_KEEP, now=None, missed=_KEEP, opener=_KEEP):
                             "Tracked so the 6h lookback reports each game once "
                             "instead of once every 15 minutes. These are losses, "
                             "not recoveries."),
+            "watch_note": ("kickoffs saved while still ahead, because /events drops "
+                           "a game once it finishes. If the schedule is unreadable "
+                           "from before kickoff until after the final whistle, this "
+                           "is the only record that the close was missed. A game "
+                           "leaves when it is sniped or its miss has been posted."),
         },
         "sniped": dict(sorted(kept.items(), key=lambda kv: kv[1].get("commence_time") or "")),
         "missed": dict(sorted(kept_missed.items(),
                              key=lambda kv: kv[1].get("commence_time") or "")),
         "opener": dict(sorted(kept_opener.items())),
+        "watch": dict(sorted(kept_watch.items(),
+                             key=lambda kv: kv[1].get("commence_time") or "")),
     }, indent=2) + "\n")
     return len(kept), pruned
 
@@ -405,6 +506,64 @@ def decide(events, sniped, now, window_min, grace_min):
     earliest = min(k for _, _, k in due)
     horizon = earliest + timedelta(minutes=grace_min)
     return due, horizon, missed
+
+
+def _matchup(e):
+    return f"{e.get('away_team')} @ {e.get('home_team')}"
+
+
+def plan_watch(events, sniped, watch, now):
+    """Save the kickoff of every unsniped game still ahead. Returns (watch, changed)."""
+    watch, changed = dict(watch), False
+    for e in events:
+        k = _parse(e.get("commence_time"))
+        if not k or k <= now or not e.get("id") or e["id"] in sniped:
+            continue
+        rec = watch.get(e["id"]) or {}
+        old = _parse(rec.get("commence_time"))
+        if old and not rec.get("moved_to") and \
+           abs((k - old).total_seconds()) < WATCH_MOVE_MIN * 60:
+            continue
+        watch[e["id"]] = {"commence_time": e["commence_time"],
+                          "away_team": e.get("away_team"),
+                          "home_team": e.get("home_team"), "saved_at": _iso(now)}
+        changed = True
+    return watch, changed
+
+
+def find_misses(events, started, sniped, reported, watch, now):
+    """(missed, moved) — every close we failed to take, however long ago.
+
+    `started` is decide()'s list: games /events still shows as under way. This adds
+    the saved games it no longer shows, or shows as having started over 6h ago.
+
+    /events beats the saved time whenever it lists the game, so a flexed kickoff is
+    not a miss. A game relisted under a new id within RELIST_DAYS is `moved`
+    ({old id: new id}): it is saved, and judged, under the new one.
+    """
+    listed = {e.get("id"): e for e in events}
+    found = {e.get("id"): (e, mins) for e, mins in started}
+    moved = {}
+    for gid, rec in watch.items():
+        if gid in sniped or gid in reported or gid in found or rec.get("moved_to"):
+            continue
+        e = listed.get(gid)
+        k = _parse((e or rec).get("commence_time"))
+        if not k or k > now:
+            continue
+        if e is None:
+            new = next((x["id"] for x in events
+                        if x.get("id") and _matchup(x) == _matchup(rec)
+                        and _parse(x.get("commence_time"))
+                        and abs(_parse(x["commence_time"]) - k)
+                        <= timedelta(days=RELIST_DAYS)), None)
+            if new:
+                moved[gid] = new
+                continue
+            e = {"id": gid, "commence_time": rec["commence_time"],
+                 "away_team": rec.get("away_team"), "home_team": rec.get("home_team")}
+        found[gid] = (e, (k - now).total_seconds() / 60)
+    return list(found.values()), moved
 
 
 def pollable(events, sniped, now, lookahead_min=POLL_LOOKAHEAD_MIN):
@@ -567,6 +726,11 @@ def doorbell_check(events, now, repo, workflow, token, exclude_run_id=None,
     return None
 
 
+def ago(mins):
+    mins = abs(mins)
+    return f"{mins:.0f} min" if mins < 120 else f"{mins / 60:.0f}h"
+
+
 def alarm(label, title, body, state="firing", throttle_hours=24, auto_close=True):
     return {"label": label, "title": title, "body": body, "state": state,
             "throttle_hours": throttle_hours, "auto_close": auto_close}
@@ -581,7 +745,131 @@ def set_output(key, value):
         f.write(f"{key}={value}\n")
 
 
+def note_outage(path, now, err, alarms):
+    """/events failed. Page only once it has failed without a break for a while.
+
+    The first failure's time lives in a file that the next good reply deletes, so
+    one good reply restarts the clock.
+    """
+    p = Path(path)
+    try:
+        since = _parse(p.read_text())
+    except (OSError, ValueError):
+        since = None
+    if not since:
+        since = now
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(_iso(now))
+    mins = (now - since).total_seconds() / 60
+    print(f"[wait] /events failing for {mins:.0f} min; pages at {OUTAGE_PAGE_MIN}",
+          file=sys.stderr)
+    if mins >= OUTAGE_PAGE_MIN:
+        print(f"::error::/events has failed for {mins:.0f} min: {err.what}")
+        alarms.append(odds_api.down_alarm(err.what, _iso(since), mins))
+
+
+def schedule_failed(err, args, now, alarms):
+    """No schedule this pass: close the gate, and raise whatever that calls for."""
+    set_output("pull", "false")
+    if err.kind != odds_api.DOWN and err.kind != odds_api.BAD_REQUEST:
+        # Stop polling: a running job never sees a changed secret, so only a new
+        # run can recover. The doorbell starts one within 10 minutes.
+        print(f"::error::close gate: {err.what}")
+        set_output("keep_polling", "false")
+        if err.kind == odds_api.CREDITS:
+            set_output("alarm", odds_api.ALARM_CREDITS)
+            alarms.append(odds_api.credits_alarm(err.what))
+            alarms.append(odds_api.clear(odds_api.ALARM_KEY))
+        else:
+            set_output("alarm", odds_api.ALARM_KEY)
+            alarms.append(odds_api.key_alarm(err))
+        if err.kind != odds_api.KEY_MISSING:         # they answered
+            alarms.append(odds_api.clear(odds_api.ALARM_DOWN))
+            if args.outage_file:
+                Path(args.outage_file).unlink(missing_ok=True)
+        return 0
+    print(f"::warning::close gate: {err.what}")
+    if args.outage_file:
+        note_outage(args.outage_file, now, err, alarms)
+        set_output("keep_polling", "true")
+    return 0
+
+
+def record_missed(args, now):
+    """Remember misses as reported, once alarm.py says their issue was posted."""
+    pending = json.loads(Path(args.record_missed).read_text())
+    try:
+        routed = json.loads(Path(args.routed).read_text())
+    except (OSError, ValueError, TypeError):
+        routed = []
+    if ALARM_MISSED not in routed:
+        print(f"::warning::{len(pending)} missed close(s) could not be posted to an "
+              f"issue; trying again next pass")
+        return 0
+    missed = load_missed(args.state)
+    for gid, rec in pending.items():
+        missed.setdefault(gid, {**rec, "reported_at": _iso(now)})
+    save_state(args.state, now=now, missed=missed)
+    print(f"[ok] recorded {len(pending)} missed close(s) as reported", file=sys.stderr)
+    return 0
+
+
+def mark_opener(args, now):
+    opener = load_opener(args.state)
+    rec = dict(opener.get(args.mark_opener) or {})
+    rec["triggered_at"] = _iso(now)
+    opener[args.mark_opener] = rec
+    # NOTE: sniped is left alone. An opener records only its own week; marking
+    # games sniped here would make the close gate skip them.
+    save_state(args.state, now=now, opener=opener)
+    print(f"[ok] opener for {args.mark_opener} recorded as pulled "
+          f"(fire_at was {rec.get('fire_at')}) -> {args.state}", file=sys.stderr)
+    print("[ok] games sniped: unchanged — an opener is not a close", file=sys.stderr)
+    return 0
+
+
+def mark_sniped(args, now, captured, horizon, sniped):
+    recs = {e["id"]: {"commence_time": e.get("commence_time"), "matchup": _matchup(e),
+                      "sniped_at": _iso(now)} for e in captured}
+    sniped = {**sniped, **recs}
+    if args.ids_out:
+        Path(args.ids_out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.ids_out).write_text(json.dumps(recs, indent=2) + "\n")
+        print(f"[ok] wrote {len(recs)} id(s) to {args.ids_out} for replay",
+              file=sys.stderr)
+    kept, pruned = save_state(args.state, sniped, now)
+    print(f"[ok] marked {len(recs)} game(s) sniped through {horizon} "
+          f"-> {args.state} ({kept} tracked"
+          + (f", {pruned} pruned)" if pruned else ")"), file=sys.stderr)
+    for r in recs.values():
+        print(f"     {r['commence_time']}  {r['matchup']}", file=sys.stderr)
+    return 0
+
+
 def main():
+    args = parse_args()
+    now = _parse(args.now) or _now()
+    alarms = []
+    try:
+        return run(args, now, alarms)
+    except Exception as e:                      # noqa: BLE001
+        # Exit non-zero so the caller counts it, but only after the alarms already
+        # collected are saved: a crash here must not mute them.
+        import traceback
+        traceback.print_exc()
+        print(f"::error::close gate crashed: {type(e).__name__}")
+        return 1
+    finally:
+        # EVERY exit goes through here. The early ones used to skip it, which muted
+        # the stale-pull alarm for as long as the key was dead or /events was down.
+        if args.alarms_out:
+            Path(args.alarms_out).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.alarms_out).write_text(json.dumps(alarms, indent=2) + "\n")
+            print(f"[ok] wrote {len(alarms)} alarm record(s) to {args.alarms_out}",
+                  file=sys.stderr)
+
+
+def parse_args():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--sport", default="americanfootball_nfl")
@@ -638,22 +926,63 @@ def main():
     ap.add_argument("--alarms-out", default=None,
                     help="write alarm records here for scripts/alarm.py to route "
                          "into GitHub issues")
+    # The next five are how snipe-closes.yml opts in to behaviour its loop has to
+    # cooperate with. A job already running when this file changes keeps its OLD loop
+    # but can pick up this script through a replay, so every one must stay optional
+    # and leaving it out must behave as it did before.
+    ap.add_argument("--outage-file", default=None,
+                    help="where to remember when /events started failing. Turns on "
+                         "polling through an outage, and the alarm for a long one")
+    ap.add_argument("--captured-out", default=None,
+                    help="write the games this pull will cover, for --captured")
+    ap.add_argument("--captured", default=None,
+                    help="with --mark: mark exactly these games, without asking "
+                         "/events again")
+    ap.add_argument("--missed-out", default=None,
+                    help="write newly missed closes here instead of recording them "
+                         "as reported; --record-missed does that once posted")
+    ap.add_argument("--record-missed", default=None, metavar="FILE",
+                    help="record the misses in FILE (from --missed-out) as reported, "
+                         "if --routed shows the issue was posted")
+    ap.add_argument("--routed", default=None,
+                    help="with --record-missed: alarm.py's --routed-out file")
+    ap.add_argument("--retry-delay", type=float, default=5,
+                    help="seconds between tries of a rejected key (default: 5)")
     ap.add_argument("--no-deadman", action="store_true",
                     help="skip the dead-man's switch")
     ap.add_argument("--now", default=None,
                     help="override the clock (ISO 8601) — for tests")
     ap.add_argument("--events-file", default=None,
                     help="read events from a file instead of the API — for tests")
-    args = ap.parse_args()
+    return ap.parse_args()
 
-    now = _parse(args.now) or _now()
+
+def run(args, now, alarms):
+    # None of these needs the schedule, so none can be lost to an outage.
+    if args.record_missed:
+        return record_missed(args, now)
+    if args.mark_opener:
+        return mark_opener(args, now)
+    if args.mark and args.captured:
+        # By when the prices were fetched: a retry can carry a pull past kickoff, and
+        # an in-play line is not a close. Left unmarked, the game is reported missed.
+        try:
+            at = _parse(json.loads(Path(args.nfl).read_text())["_meta"]["fetched_at"])
+        except (OSError, ValueError, KeyError, TypeError):
+            at = None
+        games = json.loads(Path(args.captured).read_text())
+        ok = [e for e in games if _parse(e["commence_time"]) > (at or now)]
+        for e in games:
+            if e not in ok:
+                print(f"::warning::{_matchup(e)} kicked off before this pull; not "
+                      f"marked as captured")
+        return mark_sniped(args, now, ok, args.horizon, load_state(args.state))
 
     # FIRST, before anything that can fail or return early. It reads one file and is
     # independent of /events — so an upstream outage, a missing API key or a closed
     # gate must not silence it. It previously sat after the events fetch, which
     # meant a /events outage muted the alarm for the daily pull as well: two
     # unrelated failures collapsed into one silence.
-    alarms = []
     if not args.no_deadman:
         doc = unread = None
         if args.nfl_origin:
@@ -690,36 +1019,34 @@ def main():
                 ALARM_STALE, "[alarm] pull-lines has stopped pulling",
                 "The daily line pull is current again.", state="clear"))
 
-    if args.events_file:
-        try:
-            events = json.loads(Path(args.events_file).read_text())
-        except (OSError, ValueError) as e:
-            print(f"::warning::close gate: --events-file unreadable: {e}")
-            set_output("pull", "false")
-            return 0
-    else:
-        key = _api_key()
-        if not key:
-            print("::error::ODDS_API_KEY not set — gate cannot read the schedule")
-            set_output("pull", "false")
-            return 0
-        try:
-            events = fetch_events(args.sport, key)
-        except GateError as e:
-            # A closed gate is the safe failure: no pull, no write, no commit.
-            print(f"::warning::close gate: {e}")
-            print(f"[skip] {e}", file=sys.stderr)
-            set_output("pull", "false")
-            return 0
-
-    sniped = dict(load_state(args.state))
+    state = load_doc(args.state)
     if args.state_ref:
         remote = load_state_ref(args.state_ref)
-        new_to_us = set(remote) - set(sniped)
-        sniped.update(remote)
+        new_to_us = set(state_of(remote)["sniped"]) - set(state["sniped"])
+        state = merge_docs(state, remote)
         if new_to_us:
             print(f"[note] {len(new_to_us)} game(s) already sniped by another run "
                   f"(seen via {args.state_ref})", file=sys.stderr)
+    sniped, reported = state["sniped"], state["missed"]
+
+    try:
+        if args.events_file:
+            try:
+                events = json.loads(Path(args.events_file).read_text())
+            except (OSError, ValueError) as e:
+                raise odds_api.from_exception(e) from None
+        else:
+            events = read_schedule(args.sport, delay=args.retry_delay)
+        ahead = sum(1 for r in state["watch"].values() if not r.get("moved_to")
+                    and (_parse(r.get("commence_time")) or now) > now)
+        if not events and ahead:
+            raise ApiError(odds_api.DOWN, f"an empty schedule, though {ahead} saved "
+                                          f"game(s) have not kicked off")
+    except ApiError as e:
+        return schedule_failed(e, args, now, alarms)
+    alarms += [odds_api.clear(odds_api.ALARM_KEY), odds_api.clear(odds_api.ALARM_DOWN)]
+    if args.outage_file:
+        Path(args.outage_file).unlink(missing_ok=True)
 
     # Doorbell heartbeat: costs no credits, writes nothing, needs no commit.
     if args.heartbeat_repo:
@@ -744,120 +1071,85 @@ def main():
                     ALARM_DOORBELL, "[alarm] the snipe doorbell has stopped",
                     "Runs are being created again.", state="clear"))
 
-    due, horizon, missed = decide(events, sniped, now, args.window, args.grace)
+    due, horizon, started = decide(events, sniped, now, args.window, args.grace)
     waiting = pollable(events, sniped, now, args.lookahead)
+
+    if args.mark:       # the pre---captured way, still used by a loop from before it
+        h = _parse(args.horizon) or horizon
+        if not h:
+            print("[note] --mark with nothing due and no --horizon; nothing recorded",
+                  file=sys.stderr)
+            return 0
+        return mark_sniped(args, now, in_horizon(events, h, now), _iso(h), sniped)
+
+    missed, moved = find_misses(events, started, sniped, reported, state["watch"], now)
+    state["watch"], changed = plan_watch(events, sniped, state["watch"], now)
+    for old, new in moved.items():
+        print(f"[ok] {_matchup(state['watch'][old])} was relisted under a new id "
+              f"({old} -> {new}); following that one", file=sys.stderr)
+        state["watch"][old] = {**state["watch"][old], "moved_to": new,
+                               "saved_at": _iso(now)}
+        changed = True
 
     # Opener: record fire_at for any Sunday still ahead, then see if one is due.
     opener_week = opener_rec = None
     if not args.no_opener:
-        opener = load_opener(args.state)
-        opener, changed = plan_openers(events, now, opener,
-                                       after_h=args.opener_after_hours)
-        if changed:
-            save_state(args.state, sniped, now,
-                       missed=load_missed(args.state), opener=opener)
-            for k in sorted(opener):
-                if not opener[k].get("triggered_at"):
+        state["opener"], replanned = plan_openers(events, now, state["opener"],
+                                                  after_h=args.opener_after_hours)
+        if replanned:
+            changed = True
+            for k in sorted(state["opener"]):
+                rec = state["opener"][k]
+                if not rec.get("triggered_at"):
                     print(f"[ok] opener {k}: last Sunday kickoff "
-                          f"{opener[k]['last_sunday_kickoff']}, fires "
-                          f"{opener[k]['fire_at']} ({opener[k]['games']} games)",
+                          f"{rec['last_sunday_kickoff']}, fires "
+                          f"{rec['fire_at']} ({rec['games']} games)",
                           file=sys.stderr)
-            set_output("state_changed", "true")
-        opener_week, opener_rec = opener_due(opener, now)
+        opener_week, opener_rec = opener_due(state["opener"], now)
 
-    # Missed closes are EVENTS. Report each game exactly once, then remember it,
-    # so the 6h lookback does not re-report the same game on all 24 runs inside
-    # the window. No throttle: a genuinely new miss should page immediately.
-    reported = load_missed(args.state)
+    # Missed closes are EVENTS: each game is reported exactly once, so what has been
+    # reported is remembered. No throttle: a genuinely new miss pages immediately.
     fresh = [(e, mins) for e, mins in missed if e.get("id") not in reported]
     for e, mins in sorted(missed, key=lambda x: x[1]):
         seen = "" if e.get("id") not in reported else " (already reported)"
-        print(f"::warning::missed close: {e.get('away_team')} @ {e.get('home_team')} "
-              f"kicked off {abs(mins):.0f} min ago and was never sniped{seen}")
+        print(f"::warning::missed close: {_matchup(e)} "
+              f"kicked off {ago(mins)} ago and was never sniped{seen}")
 
-    if fresh and not args.mark:
+    if fresh:
         lines = "\n".join(
-            f"- **{e.get('away_team')} @ {e.get('home_team')}** — kicked off "
-            f"{e.get('commence_time')} ({abs(mins):.0f} min ago), game_id `{e.get('id')}`"
+            f"- **{_matchup(e)}** — kicked off "
+            f"{e.get('commence_time')} ({ago(mins)} ago), game_id `{e.get('id')}`"
             for e, mins in sorted(fresh, key=lambda x: x[1]))
         alarms.append(alarm(
             ALARM_MISSED,
             "[alarm] closing line missed",
             f"These games started without their closing line being captured. "
             f"A missed close cannot be recovered later.\n\n{lines}\n\n"
-            f"Likely causes: the gate was closed or rate limited through the whole "
-            f"45-minute window, every push attempt failed, or the schedule moved "
-            f"after the last gate run.\n\n"
+            f"Likely causes: the API key, the credits or the schedule call were out "
+            f"through the whole 45-minute window (each has its own alarm), every push "
+            f"attempt failed, or the schedule moved after the last gate run. For a "
+            f"game no longer listed, the kickoff shown is the last one we saw.\n\n"
             f"_This issue stays open until you close it — a missed close is an "
             f"event, not a condition, so it never 'recovers'. Each game is "
             f"reported once._",
             throttle_hours=0, auto_close=False))
-        for e, _ in fresh:
-            reported[e["id"]] = {
-                "commence_time": e.get("commence_time"),
-                "matchup": f"{e.get('away_team')} @ {e.get('home_team')}",
-                "reported_at": _iso(now),
-            }
-        save_state(args.state, load_state(args.state), now, missed=reported)
-        print(f"[ok] recorded {len(fresh)} newly missed close(s) in {args.state} "
-              f"so they are not reported again", file=sys.stderr)
-        set_output("missed_recorded", "true")
+        alarms[-1]["once_per"] = [f"`{e.get('id')}`" for e, _ in fresh]
+        pending = {e["id"]: {"commence_time": e.get("commence_time"),
+                             "matchup": _matchup(e)} for e, _ in fresh}
+        if args.missed_out:
+            Path(args.missed_out).write_text(json.dumps(pending, indent=2) + "\n")
+        else:
+            for gid, rec in pending.items():
+                reported[gid] = {**rec, "reported_at": _iso(now)}
+            changed = True
+            print(f"[ok] recorded {len(fresh)} newly missed close(s) in {args.state} "
+                  f"so they are not reported again", file=sys.stderr)
+            set_output("missed_recorded", "true")
 
-    def flush_alarms():
-        if args.alarms_out:
-            Path(args.alarms_out).parent.mkdir(parents=True, exist_ok=True)
-            Path(args.alarms_out).write_text(json.dumps(alarms, indent=2) + "\n")
-            print(f"[ok] wrote {len(alarms)} alarm record(s) to {args.alarms_out}",
-                  file=sys.stderr)
-
-    if args.mark_opener:
-        opener = load_opener(args.state)
-        rec = dict(opener.get(args.mark_opener) or {})
-        rec["triggered_at"] = _iso(now)
-        opener[args.mark_opener] = rec
-        # NOTE: sniped is passed through untouched. An opener records only its own
-        # week; marking games sniped here would make the close gate skip them.
-        save_state(args.state, load_state(args.state), now,
-                   missed=load_missed(args.state), opener=opener)
-        print(f"[ok] opener for {args.mark_opener} recorded as pulled "
-              f"(fire_at was {rec.get('fire_at')}) -> {args.state}", file=sys.stderr)
-        print(f"[ok] games sniped: unchanged — an opener is not a close",
-              file=sys.stderr)
-        flush_alarms()
-        return 0
-
-    if args.mark:
-        h = _parse(args.horizon) or horizon
-        if not h:
-            print("[note] --mark with nothing due and no --horizon; nothing recorded",
-                  file=sys.stderr)
-            return 0
-        captured = in_horizon(events, h, now)
-        for e in captured:
-            sniped[e["id"]] = {
-                "commence_time": e.get("commence_time"),
-                "matchup": f"{e.get('away_team')} @ {e.get('home_team')}",
-                "sniped_at": _iso(now),
-            }
-        if args.ids_out:
-            Path(args.ids_out).parent.mkdir(parents=True, exist_ok=True)
-            Path(args.ids_out).write_text(json.dumps({
-                e["id"]: {
-                    "commence_time": e.get("commence_time"),
-                    "matchup": f"{e.get('away_team')} @ {e.get('home_team')}",
-                    "sniped_at": _iso(now),
-                } for e in captured}, indent=2) + "\n")
-            print(f"[ok] wrote {len(captured)} id(s) to {args.ids_out} for replay",
-                  file=sys.stderr)
-        kept, pruned = save_state(args.state, sniped, now)
-        print(f"[ok] marked {len(captured)} game(s) sniped through {_iso(h)} "
-              f"-> {args.state} ({kept} tracked"
-              + (f", {pruned} pruned)" if pruned else ")"), file=sys.stderr)
-        for e in captured:
-            print(f"     {e.get('commence_time')}  {e.get('away_team')} @ {e.get('home_team')}",
-                  file=sys.stderr)
-        flush_alarms()
-        return 0
+    if changed:
+        save_state(args.state, sniped, now, missed=reported, opener=state["opener"],
+                   watch=state["watch"])
+        set_output("state_changed", "true")
 
     # Closes are time-critical and openers are not, so a close always wins a
     # tie; the opener simply fires on the next 10-minute tick.
@@ -870,7 +1162,6 @@ def main():
         set_output("pull_reason", "opener")
         set_output("opener_week", opener_week)
         set_output("keep_polling", "false")
-        flush_alarms()
         return 0
 
     if not due:
@@ -906,10 +1197,11 @@ def main():
             print(f"[wait] {len(waiting)} unsniped kickoff(s) within "
                   f"{args.lookahead} min; next is {e.get('away_team')} @ "
                   f"{e.get('home_team')} in {mins:.0f} min", file=sys.stderr)
-        flush_alarms()
         return 0
 
     captured = in_horizon(events, horizon, now)
+    if args.captured_out:
+        Path(args.captured_out).write_text(json.dumps(captured, indent=2) + "\n")
     print(f"[ok] gate OPEN — {len(due)} game(s) inside the {args.window}-min window; "
           f"this pull covers {len(captured)} through {_iso(horizon)}", file=sys.stderr)
     for e, mins, _ in sorted(due, key=lambda x: x[1]):
@@ -923,7 +1215,6 @@ def main():
     still = [w for w in waiting if w[0].get("id") not in
              {e["id"] for e in captured}]
     set_output("keep_polling", "true" if still else "false")
-    flush_alarms()
     return 0
 
 

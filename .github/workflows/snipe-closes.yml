@@ -124,6 +124,26 @@ jobs:
           PULLS=0
           LEDGER_FAILURES=0
           JUST_PULLED=0
+          GATE_FAILS=0
+          PULL_FAILS=0
+          BLOCKED=
+          UNPUSHED=0
+          CARRY="$RUNNER_TEMP/carry.json"
+          POSTED="$RUNNER_TEMP/posted.txt"      # every alarm label that reached an issue
+          # The last step alarms on any failed run, unless the alarm named here
+          # already explains it. So every deliberate exit says which, or none.
+          finish() {
+            # An alarm explains only its own fault. State that never reached main, or
+            # an alarm still waiting to be posted, is a second one: fail and say so.
+            if [ "$UNPUSHED" != 0 ] || [ -s "$CARRY" ]; then
+              echo "::error::snipe state not on main (or an alarm not posted) when the run ended"
+              if [ "$1" = 0 ]; then set -- 1; fi
+              set -- "$1" ""
+            fi
+            echo "reason=$2" >> "$GITHUB_OUTPUT"
+            exit "$1"
+          }
+          one_shot() { [ "$NO_POLL" = "true" ] || [ "$DRY_RUN" = "true" ]; }
           while :; do
             NOW=$(date -u +%s)
             if [ "$NOW" -ge "$DEADLINE" ]; then
@@ -131,14 +151,20 @@ jobs:
               break
             fi
 
+            # Nothing from the last pass may be routed or acted on again.
             : > "$RUNNER_TEMP/gate.out"
+            rm -f "$RUNNER_TEMP"/{gate-alarms,gate-routed,pull-alarms,pull-routed,missed,captured}.json
             GATE_ARGS=(--state "$STATE" --alarms-out "$RUNNER_TEMP/gate-alarms.json"
+                       --outage-file "$RUNNER_TEMP/events-down-since"
+                       --captured-out "$RUNNER_TEMP/captured.json"
+                       --missed-out "$RUNNER_TEMP/missed.json"
                        --nfl-origin --heartbeat-repo "$REPO" --heartbeat-exclude-run "$RUN_ID"
                        "${STATE_REF_ARGS[@]}")
             if [ -n "$WINDOW" ]; then
               GATE_ARGS+=(--window "$WINDOW")
             fi
-            GITHUB_OUTPUT="$RUNNER_TEMP/gate.out" python3 scripts/close_gate.py "${GATE_ARGS[@]}"
+            GATE_RC=0
+            GITHUB_OUTPUT="$RUNNER_TEMP/gate.out" python3 scripts/close_gate.py "${GATE_ARGS[@]}" || GATE_RC=$?
             PULL=$(sed -n 's/^pull=//p'         "$RUNNER_TEMP/gate.out" | tail -1)
             KEEP=$(sed -n 's/^keep_polling=//p' "$RUNNER_TEMP/gate.out" | tail -1)
             HORIZON=$(sed -n 's/^horizon=//p'   "$RUNNER_TEMP/gate.out" | tail -1)
@@ -146,14 +172,51 @@ jobs:
             REASON=$(sed -n 's/^pull_reason=//p' "$RUNNER_TEMP/gate.out" | tail -1)
             OWEEK=$(sed -n 's/^opener_week=//p' "$RUNNER_TEMP/gate.out" | tail -1)
 
-            python3 scripts/alarm.py --from-file "$RUNNER_TEMP/gate-alarms.json" || true
+            # Alarms first, whatever the gate's exit code: it saves them even when it
+            # crashes, and nothing below may stop them going out.
+            python3 scripts/alarm.py --from-file "$RUNNER_TEMP/gate-alarms.json" \
+              --routed-out "$RUNNER_TEMP/gate-routed.json" --carry "$CARRY" || true
+            cat "$RUNNER_TEMP/gate-routed.json" >> "$POSTED" || true
+            BLOCKED=$(sed -n 's/^alarm=//p' "$RUNNER_TEMP/gate.out" | tail -1)
+
+            # Remember a missed close as reported only once its issue exists. If
+            # GitHub was down, the next pass posts it.
+            if [ -s "$RUNNER_TEMP/missed.json" ]; then
+              python3 scripts/close_gate.py --record-missed "$RUNNER_TEMP/missed.json" \
+                --routed "$RUNNER_TEMP/gate-routed.json" --state "$STATE" \
+                || echo "::warning::could not record the missed close(s); they may be reported twice"
+            fi
+
+            if [ "$GATE_RC" != 0 ]; then
+              GATE_FAILS=$((GATE_FAILS + 1))
+              if [ "$GATE_FAILS" -ge 3 ] || one_shot; then
+                echo "::error::the close gate crashed $GATE_FAILS time(s) in a row"
+                finish 1 ""
+              fi
+              sleep 60
+              continue
+            fi
+            GATE_FAILS=0
 
             # A reported missed close, or a newly computed opener fire_at, is real
             # output even on a run that pulls nothing.
             if [ "$TEST_MODE" != "true" ] && ! git diff --quiet -- data/sniped.json; then
               git add data/sniped.json
               git commit -q -m "data: record snipe state"
-              bash scripts/push_with_replay.sh "data: record snipe state" || echo "::warning::could not push snipe state"
+              UNPUSHED=1
+            fi
+            # Not a detail: it holds the saved kickoffs, the reported misses and the
+            # opener's fire time. Retry each pass, and fail the run if it won't land.
+            if [ "$UNPUSHED" != 0 ]; then
+              if bash scripts/push_with_replay.sh "data: record snipe state"; then
+                UNPUSHED=0
+              else
+                echo "::warning::could not push snipe state"
+                UNPUSHED=$((UNPUSHED + 1))
+                if [ "$UNPUSHED" -gt 3 ]; then
+                  finish 1 ""
+                fi
+              fi
             fi
 
             if [ "$PULL" = "true" ] && [ "$DRY_RUN" != "true" ]; then
@@ -166,7 +229,8 @@ jobs:
                 PULL_WRITER=opener
               fi
               RC=0
-              python3 fetch_lines.py --sport nfl --days 12 --drop-empty --merge \
+              : > "$RUNNER_TEMP/pull.out"
+              GITHUB_OUTPUT="$RUNNER_TEMP/pull.out" python3 fetch_lines.py --sport nfl --days 12 --drop-empty --merge \
                 --markets all --out data/nfl.json --no-render --force \
                 --writer "$PULL_WRITER" --require-db \
                 --spill-dir "$RUNNER_TEMP/out/unwritten" \
@@ -175,14 +239,41 @@ jobs:
               # and the alarm is routed below, so finish recording this snipe and
               # KEEP POLLING: dying here would also cost every later close in this
               # job's window. The job still fails at the end.
+              python3 scripts/alarm.py --from-file "$RUNNER_TEMP/pull-alarms.json" \
+                --routed-out "$RUNNER_TEMP/pull-routed.json" --carry "$CARRY" || true
+              cat "$RUNNER_TEMP/pull-routed.json" >> "$POSTED" || true
+              PULLED=$(sed -n 's/^pulled=//p' "$RUNNER_TEMP/pull.out" | tail -1)
+              WHY=$(sed -n 's/^alarm=//p'     "$RUNNER_TEMP/pull.out" | tail -1)
               if [ "$RC" = 3 ]; then
                 LEDGER_FAILURES=$((LEDGER_FAILURES + 1))
+              elif [ "$RC" = 5 ]; then
+                # The odds API is down, nothing was written. The window is 45
+                # minutes, so a short fault is worth outlasting.
+                PULL_FAILS=$((PULL_FAILS + 1))
+                echo "::endgroup::"
+                if [ "$PULL_FAILS" -ge 3 ] || one_shot; then
+                  echo "::error::the odds API failed $PULL_FAILS pull(s) in a row"
+                  finish "$RC" ""
+                fi
+                sleep 60
+                continue
               elif [ "$RC" != 0 ]; then
-                python3 scripts/alarm.py --from-file "$RUNNER_TEMP/pull-alarms.json" || true
-                exit "$RC"
+                finish "$RC" "$WHY"
+              fi
+              PULL_FAILS=0
+              if [ "$PULLED" != "true" ]; then
+                # The credit limiter refused. Marking now would record a close that
+                # was never captured, and nothing would ever report it missed.
+                echo "::endgroup::"
+                echo "::error::no pull was made, so nothing is marked as captured"
+                BLOCKED="$WHY"
+                if one_shot || [ "$KEEP" != "true" ]; then
+                  break
+                fi
+                sleep 60
+                continue
               fi
               cp data/nfl.json data/usage.json "$RUNNER_TEMP/out/"
-              python3 scripts/alarm.py --from-file "$RUNNER_TEMP/pull-alarms.json" || true
 
               if [ "$REASON" = "opener" ]; then
                 # --mark-opener ONLY. Marking these games sniped would make the
@@ -191,7 +282,7 @@ jobs:
                   --state "$STATE" --no-deadman --no-opener
               else
                 python3 scripts/close_gate.py --mark --state "$STATE" \
-                  --horizon "$HORIZON" --ids-out "$RUNNER_TEMP/out/sniped_ids.json" \
+                  --captured "$RUNNER_TEMP/captured.json" --horizon "$HORIZON" \
                   --no-deadman
               fi
 
@@ -209,12 +300,13 @@ jobs:
                 MSG="data: close snipe — $COUNT game(s) @ $HORIZON"
               fi
               bash scripts/push_with_replay.sh "$MSG"
+              UNPUSHED=0
               PULLS=$((PULLS + 1))
               JUST_PULLED=1
               echo "::endgroup::"
             fi
 
-            if [ "$NO_POLL" = "true" ] || [ "$DRY_RUN" = "true" ]; then
+            if one_shot; then
               echo "single-shot mode; exiting"
               break
             fi
@@ -241,8 +333,9 @@ jobs:
           echo "completed with $PULLS pull(s)"
           if [ "$LEDGER_FAILURES" -gt 0 ]; then
             echo "::error::$LEDGER_FAILURES pull(s) did NOT reach Postgres. Their rows are in this run's artifact under unwritten/ — see the alarm:db-write issue."
-            exit 1
+            finish 1 alarm:db-write
           fi
+          finish 0 "$BLOCKED"
 
       - name: Prove the rehearsal left the real snipe state alone
         if: github.event.inputs.test_mode == 'true'
@@ -257,6 +350,7 @@ jobs:
           fi
 
       - name: Upload this run's outputs
+        id: upload
         # Not gated on hashFiles(): it only sees the workspace, so a check on
         # runner.temp was always empty and this step never once ran.
         if: always()
@@ -266,3 +360,21 @@ jobs:
           path: ${{ runner.temp }}/out
           if-no-files-found: ignore      # a run that pulled nothing
           retention-days: 30
+
+      # LAST, so it sees every other step. Covers what no specific alarm does: a
+      # failed install, commit or push, or a gate that keeps crashing.
+      - name: Alarm if this run failed
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ALARM_ASSIGNEE: ${{ github.repository_owner }}
+          STATUS: ${{ job.status }}
+          # A failed upload is a second fault: it held the rows Postgres didn't take.
+          REASON: ${{ steps.upload.outcome != 'failure' && steps.snipe.outputs.reason || '' }}
+          PRACTICE: ${{ github.event.inputs.test_mode == 'true' || github.event.inputs.dry_run == 'true' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 scripts/run_alarm.py --workflow snipe-closes --status "$STATUS" \
+            --reason "$REASON" --routed "$RUNNER_TEMP/posted.txt" --practice "$PRACTICE" \
+            --url "$RUN_URL" --out "$RUNNER_TEMP/run-alarm.json"
+          python3 scripts/alarm.py --from-file "$RUNNER_TEMP/run-alarm.json"

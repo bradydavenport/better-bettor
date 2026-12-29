@@ -13,9 +13,11 @@ of which has a merge driver), the caller resets hard to origin/main and replays:
 Reset-plus-replay cannot produce a conflict, because nothing is being merged
 textually. Each file gets the rule that is actually correct for it:
 
-  sniped.json     SET UNION. A game either had its close captured or it did not,
-                  and both sides' knowledge is additive. The earlier sniped_at
-                  wins on collision, since that is when it actually happened.
+  sniped.json     MERGED map by map (close_gate.merge_docs). A game either had its
+                  close captured or it did not, and both sides' knowledge is
+                  additive: snipes, reported misses, fired openers and saved
+                  kickoffs all survive. Ours is read from ORIG_HEAD, the commit
+                  the reset abandoned. --ids is the older form, snipes only.
 
   nfl.json        NEWEST WINS on _meta.fetched_at. NOT "ours wins": a slow run
                   replaying onto a newer origin would roll the file backwards and
@@ -31,11 +33,14 @@ textually. Each file gets the rule that is actually correct for it:
 
 import argparse
 import json
-import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+
+from scripts.close_gate import load_doc, merge_docs, save_state  # noqa: E402
 
 
 def _load(path, default):
@@ -70,12 +75,34 @@ def replay_ids(ids_file, dest):
             if (rec.get("sniped_at") or "") < (sniped[gid].get("sniped_at") or ""):
                 sniped[gid] = rec
     meta = doc.get("_meta") if isinstance(doc, dict) else None
-    out = {"_meta": meta or {}, "sniped": dict(sorted(
+    # Everything else in the file is carried over. Rebuilding it from _meta and
+    # sniped alone wiped the reported misses and the opener on every replay.
+    out = {**(doc if isinstance(doc, dict) else {}),
+           "_meta": meta or {}, "sniped": dict(sorted(
         sniped.items(), key=lambda kv: kv[1].get("commence_time") or ""))}
     out["_meta"]["count"] = len(sniped)
     Path(dest).parent.mkdir(parents=True, exist_ok=True)
     Path(dest).write_text(json.dumps(out, indent=2) + "\n")
     return added, f"union: {added} new, {len(sniped)} tracked"
+
+
+def replay_state(dest, ref="ORIG_HEAD"):
+    """Merge the state file from the commit `git reset --hard` just abandoned.
+
+    Read from git, not from a file the caller saved, so it also works for a sniper
+    whose loop and push script predate this one.
+    """
+    r = subprocess.run(["git", "show", f"{ref}:data/sniped.json"], cwd=REPO,
+                       capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        return f"sniped.json: no {ref} to replay"
+    theirs = load_doc(dest)
+    merged = merge_docs(json.loads(r.stdout), theirs)
+    if merged == theirs:
+        return "sniped.json: origin already has everything of ours"
+    save_state(dest, **merged)
+    return ("sniped.json: merged — " +
+            ", ".join(f"{len(v)} {k}" for k, v in merged.items()))
 
 
 def _merge_last_pull(a, b):
@@ -135,6 +162,8 @@ def main():
     if args.ids:
         n, msg = replay_ids(args.ids, d / "sniped.json")
         print(f"[replay] sniped.json: {msg}", file=sys.stderr)
+    if args.data_dir == ap.get_default("data_dir"):
+        print(f"[replay] {replay_state(REPO / 'data/sniped.json')}", file=sys.stderr)
     if args.nfl:
         print(f"[replay] {replay_newest(args.nfl, d / 'nfl.json', 'fetched_at')}",
               file=sys.stderr)
