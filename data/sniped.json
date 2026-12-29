@@ -1,11 +1,12 @@
 {
   "_meta": {
-    "updated_at": "2026-12-29T04:40:52Z",
+    "updated_at": "2026-12-29T19:41:02Z",
     "count": 32,
     "pruned_older_than_days": 14,
     "notes": "game_ids whose closing line has already been captured, so the */15 gate does not pull for them again. Keyed by The Odds API event id. Entries are dropped 14 days after kickoff. Written only after a pull succeeds \u2014 never before, so a failed pull retries.",
     "opener_note": "per-ISO-week record of the next-week line opener, keyed on the SUNDAY's ISO week (Sunday is the last day of an ISO week, so the Monday it fires on is a different week). fire_at is the last Sunday kickoff in America/New_York plus 4h, saved BEFORE those games disappear: /events drops a game once it finishes, so a gate that recomputed at fire time would never fire. triggered_at present = that week is done.",
-    "missed_note": "games whose close was NEVER captured and whose miss has already been reported as a GitHub issue comment. Tracked so the 6h lookback reports each game once instead of once every 15 minutes. These are losses, not recoveries."
+    "missed_note": "games whose close was NEVER captured and whose miss has already been reported as a GitHub issue comment. Tracked so the 6h lookback reports each game once instead of once every 15 minutes. These are losses, not recoveries.",
+    "watch_note": "kickoffs saved while still ahead, because /events drops a game once it finishes. If the schedule is unreadable from before kickoff until after the final whistle, this is the only record that the close was missed. A game leaves when it is sniped or its miss has been posted."
   },
   "sniped": {
     "790af233087803c297861901ffa271d7": {
@@ -185,6 +186,104 @@
       "fire_at": "2027-01-04T05:20:00Z",
       "games": 12,
       "computed_at": "2026-12-29T04:40:52Z"
+    }
+  },
+  "watch": {
+    "be268ce293cf4fad1c0c867a3ca4c257": {
+      "commence_time": "2027-01-01T01:15:00Z",
+      "away_team": "Baltimore Ravens",
+      "home_team": "Cincinnati Bengals",
+      "saved_at": "2026-12-29T19:41:02Z"
+    },
+    "c96a3e9e40569b4ed5a546dff131c61d": {
+      "commence_time": "2027-01-02T21:30:00Z",
+      "away_team": "Washington Commanders",
+      "home_team": "Jacksonville Jaguars",
+      "saved_at": "2026-12-29T19:41:02Z"
+    },
+    "67d842cb73300ef923959105698b63bb": {
+      "commence_time": "2027-01-03T01:00:00Z",
+      "away_team": "Kansas City Chiefs",
+      "home_team": "Los Angeles Chargers",
+      "saved_at": "2026-12-29T19:41:02Z"
+    },
+    "e5dd9cc3fd5452d55c250949e946743d": {
+      "commence_time": "2027-01-03T18:00:00Z",
+      "away_team": "New Orleans Saints",
+      "home_team": "Atlanta Falcons",
+      "saved_at": "2026-12-29T19:41:02Z"
+    },
+    "d9a186d988a3ede2a33e504f4890fe52": {
+      "commence_time": "2027-01-03T18:00:00Z",
+      "away_team": "Buffalo Bills",
+      "home_team": "Miami Dolphins",
+      "saved_at": "2026-12-29T19:41:02Z"
+    },
+    "b009f04b4f61b264a5163157c3439dc1": {
+      "commence_time": "2027-01-03T18:00:00Z",
+      "away_team": "Seattle Seahawks",
+      "home_team": "Carolina Panthers",
+      "saved_at": "2026-12-29T19:41:02Z"
+    },
+    "f2e03f9b857485bb13211ee0f5eb5935": {
+      "commence_time": "2027-01-03T18:00:00Z",
+      "away_team": "Indianapolis Colts",
+      "home_team": "Cleveland Browns",
+      "saved_at": "2026-12-29T19:41:02Z"
+    },
+    "c8945d476449633912cf51a346ac98ca": {
+      "commence_time": "2027-01-03T18:00:00Z",
+      "away_team": "New York Giants",
+      "home_team": "Dallas Cowboys",
+      "saved_at": "2026-12-29T19:41:02Z"
+    },
+    "419106b9bcc9f7ef39cfc2d1ee9a3f87": {
+      "commence_time": "2027-01-03T18:00:00Z",
+      "away_team": "Los Angeles Rams",
+      "home_team": "Tampa Bay Buccaneers",
+      "saved_at": "2026-12-29T19:41:02Z"
+    },
+    "bfe51fa0034c9d22a69ffd80e2d717f5": {
+      "commence_time": "2027-01-03T18:00:00Z",
+      "away_team": "Minnesota Vikings",
+      "home_team": "New York Jets",
+      "saved_at": "2026-12-29T19:41:02Z"
+    },
+    "d0ffa5ed13cbd7610f9176041464404a": {
+      "commence_time": "2027-01-03T18:00:00Z",
+      "away_team": "Pittsburgh Steelers",
+      "home_team": "Tennessee Titans",
+      "saved_at": "2026-12-29T19:41:02Z"
+    },
+    "08abdb683fcb6d77f66baed136f47283": {
+      "commence_time": "2027-01-03T21:05:00Z",
+      "away_team": "Las Vegas Raiders",
+      "home_team": "Arizona Cardinals",
+      "saved_at": "2026-12-29T19:41:02Z"
+    },
+    "e7820b1226edbb1ef1fddce6b20f963d": {
+      "commence_time": "2027-01-03T21:05:00Z",
+      "away_team": "Philadelphia Eagles",
+      "home_team": "San Francisco 49ers",
+      "saved_at": "2026-12-29T19:41:02Z"
+    },
+    "12089441cea51add4694cdde98b4a5b7": {
+      "commence_time": "2027-01-03T21:25:00Z",
+      "away_team": "Detroit Lions",
+      "home_team": "Chicago Bears",
+      "saved_at": "2026-12-29T19:41:02Z"
+    },
+    "f62dba1e231083f489c391271a1f171c": {
+      "commence_time": "2027-01-04T01:20:00Z",
+      "away_team": "Denver Broncos",
+      "home_team": "New England Patriots",
+      "saved_at": "2026-12-29T19:41:02Z"
+    },
+    "37bc346543da471e067b695b862ccfe9": {
+      "commence_time": "2027-01-05T01:15:00Z",
+      "away_team": "Houston Texans",
+      "home_team": "Green Bay Packers",
+      "saved_at": "2026-12-29T19:41:02Z"
     }
   }
 }
