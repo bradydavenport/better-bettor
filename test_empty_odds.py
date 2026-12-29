@@ -96,6 +96,17 @@ class TestCloses(Odds):
         self.assertEqual(self.w.credits, 3)
         self.assertIn("g", self.w.state()["sniped"])
 
+    def test_two_short_empty_spells_do_not_add_up(self):
+        self.w.game("g", 0.7)
+        self.w.game("g2", 1.5, home="X", away="Y")
+        full = drop("g2")               # g2's own pulls come later
+        self.w.odds = lambda games: full(games) if len(self.w.state()["sniped"]) < 1 else games
+        self.w.script = lambda kind: ("empty" if kind == "odds" and self.pulls() in
+                                      (1, 2, 3, 5, 6, 7) else None)
+        self.assertEqual(self.w.snipe(), 0, self.w.log[-1500:])
+        self.assertEqual((self.pulls(), self.w.credits), (8, 6))
+        self.assertEqual(self.w.issues(EMPTY, open_only=False), [])
+
     def test_empty_until_kickoff_is_a_missed_close(self):
         """It used to be marked sniped: green, no line and no issue."""
         self.w.game("g", 0.7)
@@ -161,20 +172,17 @@ class TestCloses(Odds):
         self.assertEqual(self.w.issues(open_only=False), [])
 
     def test_an_unposted_partial_alarm_is_posted_later(self):
-        self.w.game("g", 0.7)
-        self.w.game("later", 3, home="X", away="Y")
-        less = drop("g", "pinnacle", "totals")
+        """It is raised once, so if GitHub refuses it nothing else would repeat it."""
+        self.w.game("g", 0.15)                      # so the first pull is the last
+        self.w.game("later", 1, home="X", away="Y")     # keeps the run alive
+        self.w.odds = drop("g", "pinnacle", "totals")
         flag = Path(f"{self.w.issues_file}.nocreate")
-
-        def odds(games):
-            flag.touch() if self.pulls() == 3 else flag.unlink(missing_ok=True)
-            return less(games)
-        self.w.odds = odds
-        self.w.script = lambda kind: (flag.unlink(missing_ok=True) if kind == "events"
-                                      and self.w.hits[-3:-1] == ["events", "events"]
-                                      else None)
-        self.w.snipe()
-        self.assertEqual(self.w.pages(PARTIAL, "`g`"), 1, self.w.log[-1500:])
+        flag.touch()
+        self.w.script = lambda kind: (flag.unlink(missing_ok=True) if self.w.hits[-3:]
+                                      == ["odds", "events", "events"] else None)
+        self.assertEqual(self.w.snipe(), 0, self.w.log[-1500:])
+        self.assertIn("alarm:partial-close failed", self.w.log)
+        self.assertEqual(self.w.pages(PARTIAL, "`g`"), 1)
 
     def test_the_limit_holds_across_runs(self):
         """The count is in the state file, so neither a new run nor one queued on an
