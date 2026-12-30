@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "updated_at": "2026-12-29T19:41:02Z",
+    "updated_at": "2026-12-30T02:10:57Z",
     "count": 32,
     "pruned_older_than_days": 14,
     "notes": "game_ids whose closing line has already been captured, so the */15 gate does not pull for them again. Keyed by The Odds API event id. Entries are dropped 14 days after kickoff. Written only after a pull succeeds \u2014 never before, so a failed pull retries.",
@@ -182,10 +182,10 @@
     },
     "2026-W53": {
       "sunday": "2027-01-03",
-      "last_sunday_kickoff": "2027-01-04T01:20:00Z",
-      "fire_at": "2027-01-04T05:20:00Z",
+      "last_sunday_kickoff": "2027-01-04T01:21:00Z",
+      "fire_at": "2027-01-04T05:21:00Z",
       "games": 12,
-      "computed_at": "2026-12-29T04:40:52Z"
+      "computed_at": "2026-12-30T02:10:57Z"
     }
   },
   "watch": {
@@ -261,17 +261,17 @@
       "home_team": "Arizona Cardinals",
       "saved_at": "2026-12-29T19:41:02Z"
     },
-    "e7820b1226edbb1ef1fddce6b20f963d": {
-      "commence_time": "2027-01-03T21:05:00Z",
-      "away_team": "Philadelphia Eagles",
-      "home_team": "San Francisco 49ers",
-      "saved_at": "2026-12-29T19:41:02Z"
-    },
     "12089441cea51add4694cdde98b4a5b7": {
       "commence_time": "2027-01-03T21:25:00Z",
       "away_team": "Detroit Lions",
       "home_team": "Chicago Bears",
       "saved_at": "2026-12-29T19:41:02Z"
+    },
+    "e7820b1226edbb1ef1fddce6b20f963d": {
+      "commence_time": "2027-01-03T21:26:00Z",
+      "away_team": "Philadelphia Eagles",
+      "home_team": "San Francisco 49ers",
+      "saved_at": "2026-12-30T02:10:57Z"
     },
     "f62dba1e231083f489c391271a1f171c": {
       "commence_time": "2027-01-04T01:20:00Z",
